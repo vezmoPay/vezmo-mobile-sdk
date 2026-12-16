@@ -15,7 +15,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
 
 /** What the engine's element (pay-later, Cash App rows) can be asked to do. */
 internal interface ElementPort {
@@ -116,6 +119,9 @@ internal class CheckoutSession(
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     /** The token is a subscription checkout's: cards and Google Pay; a first payment or a free trial. */
     val subscription: Boolean = false,
+    /** The new card fields: the card's encryption, and the bank's page. */
+    private val encrypter: CardEncrypter = VaultEncrypter(),
+    val bankStep: BankStepPort = SheetBankStep(),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val _state = MutableStateFlow(SessionSnapshot())
@@ -143,6 +149,18 @@ internal class CheckoutSession(
 
     /** The buyer asked to close and Vezmo is being asked whether a UPI or Pix payment went through. */
     private var closing = false
+
+    /**
+     * One id per press of Pay on the new card fields, kept for that press's retry after an answer that never came (the
+     * server pays a press once); a new one after a decided answer or a card edit.
+     */
+    private var vaultRequestId: String? = null
+
+    /** How long the sheet waits between asks while a bank's page is open, and between tries of a payment in progress. */
+    var askGapsMs = listOf(1_500L, 1_500L, 1_500L, 1_500L, 3_000L, 5_000L, 8_000L)
+    var askCapMs = 10_000L
+    var askForMs = 20 * 60_000L
+    var retryGapMs = 1_000L
 
     private fun set(change: SessionSnapshot.() -> SessionSnapshot) = _state.update(change)
 
@@ -597,6 +615,202 @@ internal class CheckoutSession(
         return CheckoutResult.Processing(snapshot.config?.paymentId ?: "")
     }
 
+    // ── the new card fields ────────────────────────────────────────────────
+    /** The buyer changed the card or who pays: the next press of Pay is a new payment. */
+    fun vaultEdited() {
+        vaultRequestId = null
+    }
+
+    /**
+     * Pay with the new card fields: the card encrypted on the phone, Vezmo prices and pays it, the bank's step(s) in our
+     * web view with Vezmo asked after each, at most three.
+     */
+    suspend fun payVault(entry: VaultEntry) {
+        val config = snapshot.config
+        if (snapshot.phase !is SessionPhase.Ready || config == null || !config.vault) return
+        val ids = config.cardFields ?: return
+        set { copy(phase = SessionPhase.Paying, paidWith = "•••• ${entry.last4}", paidMethod = PaidMethod("card", entry.brand.mark?.name?.lowercase(), entry.last4, null)) }
+        val card = try {
+            VaultCard(encrypter.encrypt(entry.number, ids), encrypter.encrypt(entry.cvc, ids), entry.expMonth, entry.expYear)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return vaultReady(VezmoError(VezmoError.Code.Unknown, DEFAULT_ERROR))
+        }
+        val requestId = vaultRequestId ?: UUID.randomUUID().toString()
+        vaultRequestId = requestId
+        var answer = try {
+            retryingInProgress { api.payVault(token, card, entry.billing, requestId, subscription) }
+        } catch (e: VezmoApiError) {
+            return vaultRefused(e)
+        }
+        var steps = 0
+        while (answer.state == "requires_action") {
+            val rp = answer.routedPaymentId ?: break
+            val step = answer.nextAction ?: break
+            if (steps >= MAX_BANK_STEPS) {
+                vaultRequestId = null
+                return vaultReady(VezmoError(VezmoError.Code.Declined, BANK_STEP_AGAIN))
+            }
+            steps++
+            // ponytail: the vault's own 3D Secure has no native SDK and no page of ours to open yet; only today's
+            // processor's bank page is taken. Add a web page for `authenticate` when a processor that needs it is routed to.
+            val url = step.url
+            if (step.type != "bank_step" || url.isNullOrEmpty()) {
+                vaultRequestId = null
+                return vaultReady(VezmoError(VezmoError.Code.Unknown, DEFAULT_ERROR))
+            }
+            when (val raced = bankStepRace(url, steps > 1, rp, step)) {
+                is Raced.Answer -> answer = raced.answer
+                is Raced.Refusal -> return vaultRefused(raced.error)
+                is Raced.Outcome -> {
+                    answer = try {
+                        retryingInProgress { confirmVaultAnswer(rp) }
+                    } catch (e: VezmoApiError) {
+                        // Not about the card (the network, our server): the payment may be taken; Vezmo finishes it.
+                        if (!definite(e)) return vaultSettled()
+                        return vaultRefused(e)
+                    }
+                    if (raced.outcome == BankStepOutcome.Closed && answer.state == "requires_action") {
+                        vaultRequestId = null
+                        return vaultReady(VezmoError(VezmoError.Code.Unknown, BANK_STEP_CLOSED))
+                    }
+                }
+            }
+        }
+        vaultFinish(answer)
+    }
+
+    private sealed interface Raced {
+        data class Outcome(val outcome: BankStepOutcome) : Raced
+
+        data class Answer(val answer: VaultAnswer) : Raced
+
+        data class Refusal(val error: VezmoApiError) : Raced
+    }
+
+    /**
+     * The bank's page and Vezmo, raced: while the page is open Vezmo is asked on a gentle backoff, so a bank page that
+     * never sends the buyer back still ends. Whichever decides first wins; the page closes either way.
+     */
+    private suspend fun bankStepRace(url: String, again: Boolean, rp: String, step: NextAction): Raced = coroutineScope {
+        val page = async { Raced.Outcome(bankStep.openBankStep(url, again)) }
+        val ask = async { askWhileOpen(rp, step) }
+        val first: Raced = select {
+            page.onAwait { it }
+            // Nothing decided while it was open: the page's end decides.
+            ask.onAwait { it ?: page.await() }
+        }
+        ask.cancel()
+        bankStep.closeBankStep()
+        first
+    }
+
+    /** Vezmo asked while the bank's page is open; null: nothing decided (the page's end decides). */
+    private suspend fun askWhileOpen(rp: String, step: NextAction): Raced? {
+        var waited = 0L
+        var i = 0
+        while (waited < askForMs) {
+            val gap = askGapsMs.getOrElse(i++) { askCapMs }
+            delay(gap)
+            waited += maxOf(gap, 1L)
+            try {
+                val a = confirmVaultAnswer(rp)
+                val still = a.state == "processing" || (a.state == "requires_action" && sameStep(a.nextAction, step))
+                if (!still) return Raced.Answer(a)
+            } catch (e: VezmoApiError) {
+                if (definite(e)) return Raced.Refusal(e)
+                if (!askAgain(e)) return null
+            }
+        }
+        return null
+    }
+
+    /** …/confirm; `already_paid` there is this checkout paid (by this payment). */
+    private suspend fun confirmVaultAnswer(rp: String): VaultAnswer =
+        try {
+            api.confirmVault(token, rp, subscription)
+        } catch (e: VezmoApiError) {
+            if (e.reason == "already_paid") VaultAnswer("succeeded", rp) else throw e
+        }
+
+    /** A call asked again a few times (a second apart) while Vezmo holds the payment for a moment. */
+    private suspend fun <T> retryingInProgress(call: suspend () -> T): T {
+        var tries = 0
+        while (true) {
+            try {
+                return call()
+            } catch (e: VezmoApiError) {
+                if (e.reason != "payment_in_progress" || tries >= 4) throw e
+                tries++
+                delay(retryGapMs)
+            }
+        }
+    }
+
+    /** The payment is decided (or still being decided): the result. */
+    private suspend fun vaultFinish(answer: VaultAnswer) {
+        vaultRequestId = null
+        when (answer.state) {
+            "succeeded" -> {
+                val config = snapshot.config
+                val result = if (subscription) {
+                    val ref = answer.subscriptionRef ?: config?.subscription?.ref ?: ""
+                    CheckoutResult.Succeeded(answer.paymentId, answer.transactionId, subscriptionOf(ref, answer.subscriptionStatus ?: "active"))
+                } else {
+                    CheckoutResult.Succeeded(answer.paymentId ?: config?.paymentId, answer.transactionId)
+                }
+                set { copy(phase = SessionPhase.Done(result)) }
+            }
+            "processing" -> vaultSettled()
+            else -> vaultReady(VezmoError(VezmoError.Code.Unknown, DEFAULT_ERROR))
+        }
+    }
+
+    /** Paid, money on its way, or not known yet: the session's state for a moment, else processing (the webhook says). */
+    private suspend fun vaultSettled() {
+        if (subscription) {
+            val ref = snapshot.config?.subscription?.ref ?: ""
+            return set { copy(phase = SessionPhase.Done(CheckoutResult.Processing(null, SubscriptionResult(ref, SubscriptionResult.Status.Incomplete)))) }
+        }
+        val result = settledResult()
+        // A decline seen here was decided after Pay: the buyer may try again.
+        if (result is CheckoutResult.Failed) return vaultReady(result.error)
+        set { copy(phase = SessionPhase.Done(result)) }
+    }
+
+    /** Vezmo refused the press (or never answered it): the sheet says why, in Vezmo's words. */
+    private suspend fun vaultRefused(e: VezmoApiError) {
+        when (e.reason) {
+            "already_paid" -> {
+                vaultRequestId = null
+                return close(e)
+            }
+            "card_engine_changed" -> {
+                // The business's card form changed since the sheet opened: the new one, then the buyer pays again.
+                vaultRequestId = null
+                runCatching { fetchConfig() }.getOrNull()?.let { apply(it, false) }
+                return vaultReady(VezmoError(VezmoError.Code.Unknown, DEFAULT_ERROR))
+            }
+            // Still being decided: the same press may be sent again (kept id).
+            "payment_in_progress" -> return vaultReady(e.toVezmoError())
+        }
+        if (e.code == VezmoError.Code.Expired) return close(e)
+        // No answer to trust: the payment may have gone through. Vezmo says; else the same press may be sent again.
+        if (outcomeUnknown(e)) {
+            paidAfterNoAnswer()?.let { paid ->
+                vaultRequestId = null
+                return set { copy(phase = SessionPhase.Done(paid)) }
+            }
+            return vaultReady(if (e.code == VezmoError.Code.Network) e.toVezmoError() else VezmoError(VezmoError.Code.Unknown, DEFAULT_ERROR))
+        }
+        vaultRequestId = null
+        // `card_changed` and other refusals: start Pay again.
+        vaultReady(if (e.reason == "card_changed") VezmoError(VezmoError.Code.Unknown, DEFAULT_ERROR) else e.toVezmoError())
+    }
+
+    private fun vaultReady(error: VezmoError) = set { copy(phase = SessionPhase.Ready(error), paidMethod = null) }
+
     // ── closing ────────────────────────────────────────────────────────────
     /**
      * The buyer closed the sheet. A UPI or Pix payment started here may still go through in their bank app, so Vezmo is
@@ -653,3 +867,43 @@ internal class CheckoutSession(
 }
 
 internal enum class ConfirmStatus { Completed, Canceled, Failed }
+
+/** The new card fields' bank step (the web checkout's words). */
+internal const val BANK_STEP_CLOSED = "You closed your bank’s page. Nothing was charged."
+internal const val BANK_STEP_AGAIN = "Your bank asked to verify this payment again. Nothing was charged; please try again."
+
+/** At most three bank steps for one payment (as the web checkout). */
+internal const val MAX_BANK_STEPS = 3
+
+/** The same step the page shows (the bank's page may be signed anew on every read: compared without its query). */
+internal fun sameStep(a: NextAction?, b: NextAction?): Boolean {
+    if (a == null || b == null || a.type != b.type) return false
+    if (a.type == "authenticate") return a.authenticationSessionId == b.authenticationSessionId
+    fun page(u: String?) = u?.substringBefore('#')?.substringBefore('?')
+    return page(a.url) == page(b.url)
+}
+
+/**
+ * Vezmo answered about this payment for good: a decline (400), a request it can't take (422), a conflict that won't
+ * change (409), never a payment still in progress or already paid.
+ */
+internal fun definite(e: VezmoApiError): Boolean {
+    val status = e.httpStatus ?: return false
+    return status == 400 || status == 422 || (status == 409 && e.reason != "payment_in_progress" && e.reason != "already_paid")
+}
+
+/** Vezmo busy for a moment (the network, a time-out, a limit, a server error, a step under way): ask again later. */
+internal fun askAgain(e: VezmoApiError): Boolean {
+    val status = e.httpStatus ?: return true
+    return status == 408 || status == 429 || status >= 500 || e.reason == "payment_in_progress"
+}
+
+/**
+ * …/pay got no answer to trust (none, a time-out, a server error, an answer it couldn't read): the payment may have
+ * been taken. `not_started` is Vezmo saying it wasn't.
+ */
+internal fun outcomeUnknown(e: VezmoApiError): Boolean {
+    if (e.reason == "not_started") return false
+    val status = e.httpStatus ?: return true
+    return status == 408 || status >= 500 || status in 200..299
+}

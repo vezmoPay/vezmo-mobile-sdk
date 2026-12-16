@@ -95,7 +95,18 @@ class ApiTest {
         }
         assertEquals(VezmoError.Code.NotAvailable, unavailable.code)
         assertEquals("This way to pay is not available.", unavailable.message)
-        assertEquals(VezmoError.Code.AlreadyPaid, failure { api(409, "{}").status("t") }.code)
+        assertEquals(
+            VezmoError.Code.AlreadyPaid,
+            failure { api(409, """{"errors":[{"code":"already_paid","message":"This payment has already been made."}]}""").status("t") }.code,
+        )
+        // A conflict is "already paid" only when Vezmo says so: never a payment in progress, a changed checkout or no code.
+        for (body in listOf(
+            """{"errors":[{"code":"payment_in_progress","message":"This payment is already being processed. Please wait a moment."}]}""",
+            """{"errors":[{"code":"card_engine_changed","message":"Reload this page and try again."}]}""",
+            "{}",
+        )) {
+            assertEquals(VezmoError.Code.Unknown, failure { api(409, body).status("t") }.code)
+        }
         assertEquals(VezmoError.Code.Config, failure { api(404, "not json").status("t") }.code)
         val offline = VezmoApi("https://api.test/v1", { _, _, _, _ -> throw IOException("x") }, Dispatchers.Unconfined)
         assertEquals(VezmoError.Code.Network, failure { offline.status("t") }.code)
@@ -144,5 +155,68 @@ class ApiTest {
         assertEquals(null, config.processingCountry)
         val withCountry = api(200, json.replace("\"appReturnUrl\":null", "\"appReturnUrl\":null,\"processingCountry\":\"AE\"")).checkout("tok")
         assertEquals("AE", withCountry.processingCountry)
+    }
+
+    // ── the new card fields ──
+    @Test
+    fun `the SDK header says this build draws the new card fields`() = runTest {
+        val calls = mutableListOf<Recorded>()
+        api(200, """{"data":{"state":"processing","routedPaymentId":"rp_1"}}""", calls).confirmVault("t", "rp_1", false)
+        assertEquals("android/0.2.0", calls.single().headers["Vezmo-SDK"])
+        assertEquals(mapOf("routedPaymentId" to "rp_1", "integration" to "android"), JSONObject(calls.single().body!!).toMap())
+    }
+
+    @Test
+    fun `pays the encrypted card with who pays and the press id`() = runTest {
+        val calls = mutableListOf<Recorded>()
+        val a = api(
+            201,
+            """{"success":true,"data":{"state":"requires_action","routedPaymentId":"rp_1","nextAction":{"type":"bank_step","url":"https://bank.example/3ds?x=1","inline":true,"frameMaxWidth":null}}}""",
+            calls,
+        ).payVault(
+            "tok",
+            VaultCard("ev:test:num", "ev:test:cvc", 12, 2030),
+            VaultBilling(name = "Avery Example", postalCode = "10001", country = "US"),
+            "5e0b8c1e-0000-4000-8000-000000000001",
+            false,
+        )
+        assertEquals("requires_action", a.state)
+        assertEquals(NextAction("bank_step", "https://bank.example/3ds?x=1"), a.nextAction)
+        val call = calls.single()
+        assertEquals("https://api.test/v1/secure-payments/tok/pay", call.url)
+        val body = JSONObject(call.body!!)
+        assertEquals(setOf("integration", "card", "billing", "clientRequestId"), body.keys().asSequence().toSet())
+        assertEquals("android", body.getString("integration"))
+        assertEquals(mapOf("number" to "ev:test:num", "cvc" to "ev:test:cvc", "expMonth" to 12, "expYear" to 2030), body.getJSONObject("card").toMap())
+        assertEquals(mapOf("name" to "Avery Example", "postalCode" to "10001", "country" to "US"), body.getJSONObject("billing").toMap())
+        assertEquals("5e0b8c1e-0000-4000-8000-000000000001", body.getString("clientRequestId"))
+    }
+
+    @Test
+    fun `a subscription pays and confirms on its own routes`() = runTest {
+        val calls = mutableListOf<Recorded>()
+        val paid = api(201, """{"data":{"state":"succeeded","routedPaymentId":"rp_2","paymentId":null,"transactionId":null,"payment":{"status":"trialing","subscriptionRef":"SUB-1"}}}""", calls)
+        val a = paid.payVault("s", VaultCard("ev:test:n", "ev:test:c", 1, 2031), VaultBilling(), "id", true)
+        assertEquals("trialing", a.subscriptionStatus)
+        assertEquals("SUB-1", a.subscriptionRef)
+        assertEquals("https://api.test/v1/subscription-checkout/s/pay", calls.last().url)
+        paid.confirmVault("s", "rp_2", true)
+        assertEquals("https://api.test/v1/subscription-checkout/s/confirm", calls.last().url)
+        assertEquals(mapOf("routedPaymentId" to "rp_2"), JSONObject(calls.last().body!!).toMap())
+    }
+
+    @Test
+    fun `reads the new card fields from the checkout`() {
+        val vault = CheckoutConfig.from(
+            JSONObject(
+                """{"publishableKey":null,"livemode":false,"amountMinor":1500,"currency":"USD","paymentId":"p","cardEngine":"vault","cardFields":{"teamId":"team_fake","appId":"app_fake_test"},"wallets":[],"customerAddress":{"line1":null,"postalCode":"10001","country":"US"}}""",
+            ),
+        )
+        assertTrue(vault.vault)
+        assertEquals("", vault.publishableKey)
+        assertEquals(CardFieldIds("team_fake", "app_fake_test"), vault.cardFields)
+        assertEquals(CustomerAddress("10001", "US"), vault.customerAddress)
+        val legacy = CheckoutConfig.from(JSONObject("""{"publishableKey":"pk","livemode":false,"amountMinor":1,"currency":"USD","paymentId":"p","cardEngine":"legacy"}"""))
+        assertEquals(false, legacy.vault)
     }
 }
