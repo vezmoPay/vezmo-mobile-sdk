@@ -142,12 +142,13 @@ final class CheckoutSession: ObservableObject {
   private var closing = false
 
   init(api: CheckoutAPI, token: String, returnURL: String?, kind: CheckoutKind = .payment,
-       encrypter: CardEncrypter = VaultEncrypter()) {
+       encrypter: CardEncrypter? = nil) {
     self.api = api
     self.token = token
     self.returnURL = returnURL
     self.kind = kind
-    self.encrypter = encrypter
+    // Made here, on the main actor (a default argument is evaluated outside it).
+    self.encrypter = encrypter ?? VaultEncrypter()
   }
 
   /// The buyer's currency offer no longer holds: fetch the new one; the buyer sees the new amount before paying again.

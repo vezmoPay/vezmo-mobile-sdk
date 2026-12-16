@@ -163,7 +163,7 @@ class ApiTest {
         val calls = mutableListOf<Recorded>()
         api(200, """{"data":{"state":"processing","routedPaymentId":"rp_1"}}""", calls).confirmVault("t", "rp_1", false)
         assertEquals("android/0.2.0", calls.single().headers["Vezmo-SDK"])
-        assertEquals(mapOf("routedPaymentId" to "rp_1", "integration" to "android"), JSONObject(calls.single().body!!).toMap())
+        assertEquals(mapOf("routedPaymentId" to "rp_1", "integration" to "android"), JSONObject(calls.single().body!!).asMap())
     }
 
     @Test
@@ -187,8 +187,8 @@ class ApiTest {
         val body = JSONObject(call.body!!)
         assertEquals(setOf("integration", "card", "billing", "clientRequestId"), body.keys().asSequence().toSet())
         assertEquals("android", body.getString("integration"))
-        assertEquals(mapOf("number" to "ev:test:num", "cvc" to "ev:test:cvc", "expMonth" to 12, "expYear" to 2030), body.getJSONObject("card").toMap())
-        assertEquals(mapOf("name" to "Avery Example", "postalCode" to "10001", "country" to "US"), body.getJSONObject("billing").toMap())
+        assertEquals(mapOf("number" to "ev:test:num", "cvc" to "ev:test:cvc", "expMonth" to 12, "expYear" to 2030), body.getJSONObject("card").asMap())
+        assertEquals(mapOf("name" to "Avery Example", "postalCode" to "10001", "country" to "US"), body.getJSONObject("billing").asMap())
         assertEquals("5e0b8c1e-0000-4000-8000-000000000001", body.getString("clientRequestId"))
     }
 
@@ -202,7 +202,7 @@ class ApiTest {
         assertEquals("https://api.test/v1/subscription-checkout/s/pay", calls.last().url)
         paid.confirmVault("s", "rp_2", true)
         assertEquals("https://api.test/v1/subscription-checkout/s/confirm", calls.last().url)
-        assertEquals(mapOf("routedPaymentId" to "rp_2"), JSONObject(calls.last().body!!).toMap())
+        assertEquals(mapOf("routedPaymentId" to "rp_2"), JSONObject(calls.last().body!!).asMap())
     }
 
     @Test
@@ -220,3 +220,6 @@ class ApiTest {
         assertEquals(false, legacy.vault)
     }
 }
+
+/** A JSON object's fields (Android's org.json on the test classpath has no toMap). */
+private fun JSONObject.asMap(): Map<String, Any?> = keys().asSequence().associateWith { get(it) }
