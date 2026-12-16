@@ -23,9 +23,9 @@ Start subscriptions too, with a free trial or a first payment, and the card or b
 
 | Your app | Package | Install | Guide |
 | --- | --- | --- | --- |
-| React Native or Expo | [`@vezmopay/react-native`](packages/react-native) | `npx expo install @vezmopay/react-native` | [README](packages/react-native#readme) · [online guide](https://user.vezmo.com/docs/v1/mobile/react-native) |
+| React Native or Expo | [`@vezmopay/react-native`](packages/react-native) | `npx expo install @vezmopay/react-native @evervault/react-native react-native-webview` | [README](packages/react-native#readme) · [online guide](https://user.vezmo.com/docs/v1/mobile/react-native) |
 | iOS, Swift (SwiftUI or UIKit) | [`VezmoCheckout`](packages/ios) Swift package | Xcode → Add Package Dependencies → this repository's URL | [README](packages/ios#readme) · [online guide](https://user.vezmo.com/docs/v1/mobile/ios) |
-| Android, Kotlin (Compose or Views) | [`com.vezmo:vezmo-checkout`](packages/android) | `implementation("com.vezmo:vezmo-checkout:0.1.0")` | [README](packages/android#readme) · [online guide](https://user.vezmo.com/docs/v1/mobile/android) |
+| Android, Kotlin (Compose or Views) | [`com.vezmo:vezmo-checkout`](packages/android) | `implementation("com.vezmo:vezmo-checkout:0.2.0")` | [README](packages/android#readme) · [online guide](https://user.vezmo.com/docs/v1/mobile/android) |
 | Flutter | [`vezmo_checkout`](packages/flutter) (on the native SDKs) | `flutter pub add vezmo_checkout` | [README](packages/flutter#readme) · [online guide](https://user.vezmo.com/docs/v1/mobile/flutter) |
 
 All four draw the same sheet and return the same results. Apps without an SDK can open Vezmo's hosted checkout in the
@@ -55,6 +55,9 @@ iPhone that is where you register the return link (for example `acme://vezmo`) t
   charged by Vezmo. Apple Pay shows the recurring terms on iOS 16 and later.
 - **Native look**: light and dark mode, the phone's text size, screen reader labels, and your own colors, corner
   radius and font.
+- **Vezmo's new card fields**: for a business on them, the sheet asks for the card itself and encrypts the card number
+  and security code on the phone; the bank's 3D Secure page opens in the sheet. Cards only for now. Versions before
+  0.2.0 can't take these card payments.
 - **Results your app can act on**: `succeeded`, `processing` (UPI, Pix or a bank debit still settling), `canceled`
   or `failed`, with an error code. The sheet never throws.
 

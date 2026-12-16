@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## Unreleased (0.2.0)
 
+- **Vezmo's new card fields (0.2.0)**: for a business on Vezmo's new card fields, the sheet asks for the card itself
+  (card number, expiry date, security code) and encrypts the number and security code on the phone before sending
+  them; the bank's 3D Secure page opens in the sheet. Cards only for these businesses for now. Two new peer
+  dependencies: `@evervault/react-native` (the card encryption) and `react-native-webview` (the bank's page); the sheet
+  loads them only for these businesses. A conflict answer is read as "already paid" only when Vezmo says the payment
+  was made. Versions before 0.2.0 get `not_available` for these businesses.
 - **Instant ACH**: buyers pay from a US bank account. When the business offers it, the sheet has an Instant ACH row
   (US dollars only, never in the buyer's own currency) that opens a secure bank-connection step; the payment confirms
   at once and the receipt reads "Paid with Instant ACH". Subscriptions save the bank account for the renewals; a free

@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## Unreleased (0.2.0)
 
+- **Vezmo's new card fields (0.2.0)**: for a business on Vezmo's new card fields, the sheet asks for the card itself
+  (card number, expiry date, security code) and encrypts the number and security code on the phone before sending
+  them; the bank's 3D Secure page opens in the sheet. Cards only for these businesses for now. The library now also
+  brings the card vault's encryption module (pinned) and the code shrinker rules it needs. A conflict answer is read
+  as "already paid" only when Vezmo says the payment was made. Versions before 0.2.0 get `NotAvailable` for these
+  businesses.
 - **New repository address**: the source moved to `github.com/vezmoPay/vezmo-mobile-sdk` (the old
   `ACCEPT-GLOBAL-LIMITED` address redirects). Package metadata and links point to it.
 - **Instant ACH**: buyers pay from a US bank account. When the business offers it, the sheet has an Instant ACH row
