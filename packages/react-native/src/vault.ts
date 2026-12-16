@@ -1,7 +1,7 @@
 // The new card fields (a business on Vezmo's new card stack): the card typed in the sheet, its number and security code
 // encrypted on the phone by the card vault's own SDK at Pay, never kept or sent in the clear; Vezmo's server pays it.
 import type { VezmoApiError } from './api';
-import type { NextAction, VaultBilling } from './types';
+import type { CheckoutConfig, NextAction, VaultBilling } from './types';
 
 export type CardBrand = 'visa' | 'mastercard' | 'amex' | 'discover' | 'other';
 
@@ -192,4 +192,33 @@ export function newRequestId(): string {
     const r = (Math.random() * 16) | 0;
     return (ch === 'x' ? r : (r & 0x3) | 0x8).toString(16);
   });
+}
+
+/**
+ * Who pays, as sent: what the buyer typed where asked, else the session's own (a subscription's pay takes no fallback).
+ */
+export function billingOf(
+  config: CheckoutConfig,
+  asks: ReturnType<typeof vaultAsks>,
+  typed: { name: string; email: string; postalCode: string; country: string },
+): VaultBilling {
+  const known = (v?: string | null) => v?.trim() || undefined;
+  const out: VaultBilling = {
+    name: asks.name ? typed.name.trim() : known(config.customerName),
+    email: asks.email ? typed.email.trim() : known(config.customerEmail),
+    postalCode: asks.address ? typed.postalCode.trim() : known(config.customerAddress?.postalCode),
+    country: asks.address ? typed.country : known(config.customerAddress?.country)?.toUpperCase(),
+  };
+  return Object.fromEntries(Object.entries(out).filter(([, v]) => !!v)) as VaultBilling;
+}
+
+/** What is asked: name, email, country and postal code only when the session lacks them; a subscription always asks
+ * the country and postal code. */
+export function vaultAsks(config: CheckoutConfig) {
+  const address = config.customerAddress;
+  return {
+    name: !config.customerName?.trim(),
+    email: !config.customerEmail?.trim(),
+    address: !!config.subscription || !address?.country?.trim() || !address?.postalCode?.trim(),
+  };
 }

@@ -7,6 +7,7 @@ import type { SheetPalette } from './theme';
 import type { CheckoutConfig } from './types';
 import { Banner, BrandTile, Cross, MAX_TEXT_SCALE, Text, type Styles } from './ui';
 import {
+  billingOf,
   cardBrand,
   cardProblem,
   digitsOf,
@@ -15,6 +16,7 @@ import {
   formatNumber,
   isBankStepReturn,
   VaultEntry,
+  vaultAsks,
   type BankStepOutcome,
 } from './vault';
 
@@ -46,17 +48,6 @@ export const VaultForm = forwardRef<VaultFormHandle, VaultFormProps>(function Va
     </EvervaultProvider>
   );
 });
-
-/** What is asked: name, email, country and postal code only when the session lacks them; a subscription always asks
- * the country and postal code. */
-export function vaultAsks(config: CheckoutConfig) {
-  const address = config.customerAddress;
-  return {
-    name: !config.customerName?.trim(),
-    email: !config.customerEmail?.trim(),
-    address: !!config.subscription || !address?.country?.trim() || !address?.postalCode?.trim(),
-  };
-}
 
 const Fields = forwardRef<VaultFormHandle, VaultFormProps>(function Fields(props, ref) {
   const { session, config, s, p } = props;
@@ -100,13 +91,7 @@ const Fields = forwardRef<VaultFormHandle, VaultFormProps>(function Fields(props
       setTried(true);
       const e = expiryOf(expiry);
       if (problem || !e) return;
-      props.onPay(
-        new VaultEntry(digitsOf(number), e.month, e.year, digitsOf(cvc), {
-          ...(asks.name ? { name: name.trim() } : {}),
-          ...(asks.email ? { email: email.trim() } : {}),
-          ...(asks.address ? { postalCode: postalCode.trim(), country } : {}),
-        }),
-      );
+      props.onPay(new VaultEntry(digitsOf(number), e.month, e.year, digitsOf(cvc), billingOf(config, asks, { name, email, postalCode, country })));
     },
   }));
 

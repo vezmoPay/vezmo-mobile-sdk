@@ -170,8 +170,8 @@ class VaultFormTest {
         assertEquals("4242424242424242", e.number)
         assertEquals(12, e.expMonth)
         assertEquals(2030, e.expYear)
-        // The session's own are used by Vezmo: nothing sent.
-        assertEquals(VaultBilling(), e.billing)
+        // The session's own, sent as they are (a subscription's pay has no fallback).
+        assertEquals(VaultBilling("Avery Example", "avery@example.com", "10001", "US"), e.billing)
 
         val bare = VaultFormState(vaultConfig(name = null, email = " ", address = null), region = "GB")
         assertTrue(bare.askName && bare.askEmail && bare.askAddress)

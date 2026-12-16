@@ -294,7 +294,7 @@ private struct BankStepBar: View {
 // MARK: - The form
 
 /// The card and who pays, as the buyer types them. Name, email, country and postal code are asked only when the
-/// session doesn't have them (Vezmo uses the session's own).
+/// session doesn't have them; the session's own are sent otherwise (a subscription's pay takes no fallback).
 @MainActor
 final class VaultFormModel: ObservableObject {
   @Published var number = "" { didSet { edited(number, oldValue) } }
@@ -309,6 +309,8 @@ final class VaultFormModel: ObservableObject {
   private(set) var askName = false
   private(set) var askEmail = false
   private(set) var askAddress = false
+  /// What the session already says about who pays.
+  private var known = VaultBilling()
   /// A change to what the buyer typed (the next Pay is a new payment).
   var onEdit: (() -> Void)?
   private var seeded = false
@@ -327,6 +329,12 @@ final class VaultFormModel: ObservableObject {
     askAddress = subscription || (address?.country ?? "").trimmed.isEmpty || (address?.postalCode ?? "").trimmed.isEmpty
     country = (address?.country ?? "").trimmed.uppercased().nonEmpty ?? (region ?? "US").uppercased()
     postalCode = (address?.postalCode ?? "").trimmed
+    known = VaultBilling(
+      name: (config.customerName ?? "").trimmed.nonEmpty,
+      email: (config.customerEmail ?? "").trimmed.nonEmpty,
+      postalCode: postalCode.nonEmpty,
+      country: country.nonEmpty
+    )
   }
 
   var brand: CardBrand { CardBrand(CardCheck.digits(number)) }
@@ -351,10 +359,10 @@ final class VaultFormModel: ObservableObject {
       expYear: e.year,
       cvc: CardCheck.digits(cvc),
       billing: VaultBilling(
-        name: askName ? name.trimmed : nil,
-        email: askEmail ? email.trimmed : nil,
-        postalCode: askAddress ? postalCode.trimmed : nil,
-        country: askAddress ? country : nil
+        name: askName ? name.trimmed : known.name,
+        email: askEmail ? email.trimmed : known.email,
+        postalCode: askAddress ? postalCode.trimmed : known.postalCode,
+        country: askAddress ? country : known.country
       )
     )
   }

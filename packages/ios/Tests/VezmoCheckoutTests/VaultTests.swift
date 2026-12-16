@@ -100,8 +100,8 @@ final class VaultFormTests: XCTestCase {
     XCTAssertEqual(e?.number, "4242424242424242")
     XCTAssertEqual(e?.expMonth, 12)
     XCTAssertEqual(e?.expYear, 2030)
-    // The session's own are used by Vezmo: nothing sent.
-    XCTAssertEqual(e?.billing, VaultBilling())
+    // The session's own, sent as they are (a subscription's pay has no fallback).
+    XCTAssertEqual(e?.billing, VaultBilling(name: "Avery Example", email: "avery@example.com", postalCode: "10001", country: "US"))
 
     let bare = VaultFormModel()
     bare.seed(vaultConfig(name: nil, email: " ", address: nil), region: "GB")

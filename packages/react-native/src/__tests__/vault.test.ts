@@ -6,6 +6,8 @@ import { SDK_VERSION } from '../version';
 import type { CheckoutConfig, SubscriptionView, VaultAnswer } from '../types';
 import {
   BANK_STEP_AGAIN,
+  billingOf,
+  vaultAsks,
   BANK_STEP_CLOSED,
   CARD_WORDS,
   cardBrand,
@@ -76,6 +78,22 @@ describe('the card checks', () => {
   it('the card never prints itself', () => {
     expect(String(entry())).toBe('VaultEntry(•••• 4242)');
     expect(JSON.stringify({ entry: entry() })).not.toContain('4242424242424242');
+  });
+
+  it('asks only what the session lacks, and sends the session’s own otherwise', () => {
+    const typed = { name: 'Typed Name', email: 'typed@example.com', postalCode: 'SW1A 1AA', country: 'GB' };
+    expect(vaultAsks(vaultConfig)).toEqual({ name: false, email: false, address: false });
+    // A subscription's pay takes no fallback: the session's own go with it.
+    expect(billingOf(vaultConfig, vaultAsks(vaultConfig), typed)).toEqual({
+      name: 'Avery Example',
+      email: 'avery@example.com',
+      postalCode: '10001',
+      country: 'US',
+    });
+    const bare = { ...vaultConfig, customerName: null, customerEmail: ' ', customerAddress: null };
+    expect(vaultAsks(bare)).toEqual({ name: true, email: true, address: true });
+    expect(billingOf(bare, vaultAsks(bare), typed)).toEqual(typed);
+    expect(vaultAsks({ ...vaultConfig, subscription: { mode: 'payment' } as any }).address).toBe(true);
   });
 
   it("the bank step ends on Vezmo's return page", () => {

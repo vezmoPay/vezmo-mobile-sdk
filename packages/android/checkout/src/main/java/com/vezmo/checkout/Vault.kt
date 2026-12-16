@@ -349,13 +349,22 @@ internal fun BankStepDialog(request: BankStepRequest) {
 
 /**
  * The card and who pays, as the buyer types them. Name, email, country and postal code are asked only when the session
- * doesn't have them (Vezmo uses the session's own); a subscription always asks country and postal code.
+ * doesn't have them, and the session's own are sent otherwise (a subscription's pay takes no fallback); a subscription
+ * always asks country and postal code.
  */
 internal class VaultFormState(config: CheckoutConfig, region: String? = Locale.getDefault().country, private val onEdit: () -> Unit = {}) {
     val askName = config.customerName.isNullOrBlank()
     val askEmail = config.customerEmail.isNullOrBlank()
     val askAddress = config.subscription != null ||
         config.customerAddress?.country.isNullOrBlank() || config.customerAddress?.postalCode.isNullOrBlank()
+
+    /** What the session already says about who pays. */
+    private val known = VaultBilling(
+        name = config.customerName?.trim()?.ifEmpty { null },
+        email = config.customerEmail?.trim()?.ifEmpty { null },
+        postalCode = config.customerAddress?.postalCode?.trim()?.ifEmpty { null },
+        country = config.customerAddress?.country?.trim()?.uppercase()?.ifEmpty { null },
+    )
 
     var number by mutableStateOf("")
         private set
@@ -414,10 +423,10 @@ internal class VaultFormState(config: CheckoutConfig, region: String? = Locale.g
             expYear = year,
             cvc = CardCheck.digits(cvc),
             billing = VaultBilling(
-                name = if (askName) name.trim() else null,
-                email = if (askEmail) email.trim() else null,
-                postalCode = if (askAddress) postalCode.trim() else null,
-                country = if (askAddress) country else null,
+                name = if (askName) name.trim() else known.name,
+                email = if (askEmail) email.trim() else known.email,
+                postalCode = if (askAddress) postalCode.trim() else known.postalCode,
+                country = if (askAddress) country else known.country,
             ),
         )
     }
