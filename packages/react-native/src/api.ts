@@ -7,6 +7,9 @@ import type {
   SessionStatus,
   SubscriptionPayResponse,
   SubscriptionView,
+  VaultAnswer,
+  VaultBilling,
+  VaultCard,
   VezmoError,
 } from './types';
 
@@ -196,6 +199,25 @@ export class VezmoApi {
     });
   }
 
+  // ── the new card fields (`subscription`: a subscription checkout's token) ──
+  /** Vezmo prices and pays the encrypted card. */
+  payVault(token: string, body: { card: VaultCard; billing: VaultBilling; clientRequestId: string }, subscription = false) {
+    return this.call<VaultAnswer>('POST', `${root(subscription)}/${encodeURIComponent(token)}/pay`, {
+      integration: this.integration,
+      card: body.card,
+      billing: body.billing,
+      clientRequestId: body.clientRequestId,
+    });
+  }
+
+  /** After a bank step: how the payment stands now. */
+  confirmVault(token: string, routedPaymentId: string, subscription = false) {
+    return this.call<VaultAnswer>('POST', `${root(subscription)}/${encodeURIComponent(token)}/confirm`, {
+      routedPaymentId,
+      ...(subscription ? {} : { integration: this.integration }),
+    });
+  }
+
   /** Records a subscription start finished on the device (after 3D Secure). */
   subscriptionConfirm(token: string, intentId: string) {
     return this.call<{ status: string; subscriptionRef: string; paymentId?: string; transactionId?: string | null }>(
@@ -206,13 +228,16 @@ export class VezmoApi {
   }
 }
 
+const root = (subscription: boolean) => (subscription ? '/subscription-checkout' : '/secure-payments');
+
 function codeFor(status: number, json: any): VezmoError['code'] {
   const reason = json?.errors?.[0]?.code;
   // The app's return link isn't registered for this business (iPhone), or this way to pay is off for it.
   if (reason === 'return_url_not_registered') return 'config';
   if (reason === 'method_unavailable') return 'not_available';
   if (status === 410) return 'expired';
-  if (status === 409) return reason === 'local_price_changed' ? 'unknown' : 'already_paid';
+  // Paid only when Vezmo says so: any other conflict (a payment in progress, a checkout that changed) is not.
+  if (status === 409) return reason === 'already_paid' ? 'already_paid' : 'unknown';
   if (status === 400 || status === 402) return 'declined';
   if (status === 401 || status === 403 || status === 404) return 'config';
   return 'unknown';

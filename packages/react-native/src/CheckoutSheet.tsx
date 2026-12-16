@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
   Animated,
   BackHandler,
@@ -14,7 +14,14 @@ import {
 } from 'react-native';
 import { CheckoutSession, INSTANT_ACH } from './CheckoutSession';
 import { elementConfigJson, elementIntentJson, type WalletOptions } from './elementConfig';
-import { bankLabel, dateText, formatAmount, planPriceText } from './flow';
+import { bankLabel, dateText, formatAmount, isVault, planPriceText } from './flow';
+import type { VaultFormHandle } from './VaultForm';
+import type { BankStepOutcome } from './vault';
+
+// The new card fields' form and bank page load only for a business on them: the card vault's and the web view's
+// packages are never touched on today's sheet.
+const VaultForm = lazy(() => import('./VaultForm').then((m) => ({ default: m.VaultForm })));
+const BankStepModal = lazy(() => import('./VaultForm').then((m) => ({ default: m.BankStepModal })));
 import { CardFlow, type CardFlowHandle } from './CardFlow';
 import { MethodsView, type MethodsViewHandle } from './MethodsView';
 import { QrForm, QrWaiting, type QrFormHandle } from './QrPanels';
@@ -65,6 +72,9 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
   const snap = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const element = useRef<MethodsViewHandle>(null);
   const cardFlow = useRef<CardFlowHandle>(null);
+  const vaultForm = useRef<VaultFormHandle>(null);
+  // The new card fields' bank step, drawn over the sheet while the session has one open.
+  const [bankStep, setBankStep] = useState<{ url: string; again: boolean; end(outcome: BankStepOutcome): void } | null>(null);
   const systemScheme = useColorScheme();
   const scheme: 'light' | 'dark' =
     props.style === 'light' || props.style === 'dark'
@@ -97,6 +107,19 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
       confirmBank: () => cardFlow.current?.confirmBank(),
       resolveConfirmation: (secret, message) => cardFlow.current?.resolveConfirmation(secret, message),
     });
+    let ending: ((outcome: BankStepOutcome) => void) | null = null;
+    session.attachBankStep({
+      open: (url, again) =>
+        new Promise<BankStepOutcome>((resolve) => {
+          ending = (outcome) => {
+            ending = null;
+            setBankStep(null);
+            resolve(outcome);
+          };
+          setBankStep({ url, again, end: (outcome) => ending?.(outcome) });
+        }),
+      close: () => ending?.('closed'),
+    });
     // Back from a bank app, a pay-later provider or 3D Secure in the browser: the payment waiting on the app's
     // return link finishes.
     const links = Linking.addEventListener('url', ({ url }) => cardFlow.current?.handleURL(url));
@@ -104,15 +127,18 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
       links.remove();
       session.attachElement(null);
       session.attachCardFlow(null);
+      session.attachBankStep(null);
       session.dispose();
     };
   }, [session]);
 
   const { config, charge, methods, phase } = snap;
   const merchant = props.merchantDisplayName ?? config?.merchantName ?? '';
+  // The new card fields need none of today's card form.
+  const vault = isVault(config);
   const settings = useMemo(
     () =>
-      config && charge && methods
+      config && charge && methods && !vault
         ? {
             config,
             methods,
@@ -128,7 +154,7 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
         : null,
     // The element is rebuilt only for new keys, wallets or look, never for a new amount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [config?.publishableKey, config?.connectedAccountId, methods?.applePay, methods?.googlePay, charge?.currency, scheme, p, merchant, props.returnUrl, snap.elementAttempt],
+    [vault, config?.publishableKey, config?.connectedAccountId, methods?.applePay, methods?.googlePay, charge?.currency, scheme, p, merchant, props.returnUrl, snap.elementAttempt],
   );
   // The element draws the other methods' rows; the card flow the card form and the express wallet buttons.
   const configJson = useMemo(() => (settings ? elementConfigJson(settings) : ''), [settings]);
@@ -274,6 +300,20 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
               <View style={s.body}>
                 {phase.name === 'waiting' ? (
                   <QrWaiting session={session} method={phase.method} qr={phase.qr} amount={amount} p={p} s={s} />
+                ) : isVault(config) ? (
+                  // The new card fields: the card only, typed here.
+                  <Suspense fallback={<RowsSkeleton s={s} rows={2} />}>
+                    <VaultForm
+                      ref={vaultForm}
+                      session={session}
+                      config={config}
+                      busy={paying}
+                      error={phase.name === 'ready' ? (phase.error?.message ?? null) : null}
+                      p={p}
+                      s={s}
+                      onPay={(entry) => void session.payVault(entry)}
+                    />
+                  </Suspense>
                 ) : (
                   <>
                     {config.localOffer && (
@@ -427,7 +467,9 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
             </ScrollView>
 
             <View style={[s.dock, scrolls && s.dockLine]}>
-              {phase.name === 'waiting' ? null : snap.method === 'upi' || snap.method === 'pix' ? (
+              {phase.name === 'waiting' ? null : vault ? (
+                <PrimaryButton testID="vezmo-pay" label={payLabel} lock busy={paying} onPress={() => vaultForm.current?.submit()} s={s} p={p} />
+              ) : snap.method === 'upi' || snap.method === 'pix' ? (
                 <PrimaryButton
                   lock
                   label={snap.method === 'upi' ? `Pay ${amount} with UPI` : `Get Pix code for ${amount}`}
@@ -457,6 +499,11 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
           )}
         </Animated.View>
       </KeyboardAvoidingView>
+      {bankStep && (
+        <Suspense fallback={null}>
+          <BankStepModal url={bankStep.url} again={bankStep.again} p={p} s={s} onEnd={bankStep.end} />
+        </Suspense>
+      )}
     </View>
   );
 }

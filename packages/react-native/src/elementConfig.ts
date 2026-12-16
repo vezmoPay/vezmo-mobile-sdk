@@ -34,7 +34,7 @@ export function elementConfigJson(args: {
 }): string {
   const { config, methods, wallets } = args;
   return JSON.stringify({
-    publishableKey: config.publishableKey,
+    publishableKey: config.publishableKey ?? '',
     stripeAccount: config.connectedAccountId,
     merchantDisplayName: args.merchantDisplayName,
     returnURL: args.returnUrl,

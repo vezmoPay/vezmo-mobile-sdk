@@ -65,7 +65,8 @@ export interface LocalOffer {
 
 /** What GET …/checkout returns that the sheet uses (Vezmo API checkout config). */
 export interface CheckoutConfig {
-  publishableKey: string;
+  /** Today's card form only (`cardEngine` legacy); null on the new card fields. */
+  publishableKey: string | null;
   /** Null for a merchant-of-record business: the platform account. */
   connectedAccountId: string | null;
   livemode: boolean;
@@ -89,6 +90,18 @@ export interface CheckoutConfig {
    * record): Apple Pay's and Google Pay's merchant country. Absent from a server that doesn't say.
    */
   processingCountry?: string | null;
+  /** Which card form takes this payment: `vault` (Vezmo's new card fields), `legacy` (today's), or absent (today's). */
+  cardEngine?: 'legacy' | 'vault' | 'unavailable' | null;
+  /** The new card fields' public ids (with `vault`). */
+  cardFields?: CardFieldIds | null;
+  /** The address the business sent with the session: its country and postal code are not asked again. */
+  customerAddress?: { postalCode: string | null; country: string | null } | null;
+}
+
+/** Where the new card fields encrypt the card (public ids, from the checkout). */
+export interface CardFieldIds {
+  teamId: string;
+  appId: string;
 }
 
 /** What the buyer subscribes to (from the subscription checkout). */
@@ -137,6 +150,9 @@ export interface SubscriptionView {
   processingCountry?: string | null;
   /** The business offers Instant ACH for this plan (US dollars). */
   instantAchEnabled?: boolean;
+  /** See `CheckoutConfig.cardEngine`. */
+  cardEngine?: CheckoutConfig['cardEngine'];
+  cardFields?: CardFieldIds | null;
 }
 
 export type MethodKey =
@@ -217,4 +233,38 @@ export interface QrPayment {
   link: string | null;
   /** Pix: the code to paste in a bank app. */
   code: string | null;
+}
+
+/** The card as the new card fields send it: number and security code encrypted on the phone, never in the clear. */
+export interface VaultCard {
+  number: string;
+  cvc: string;
+  expMonth: number;
+  expYear: number;
+}
+
+/** Who pays. A field left out is the session's own (the server fills it in). */
+export interface VaultBilling {
+  name?: string;
+  email?: string;
+  postalCode?: string;
+  country?: string;
+}
+
+/** What the bank asks before the payment is decided: `bank_step` (the bank's page) or `authenticate` (3D Secure). */
+export interface NextAction {
+  type: string;
+  url?: string | null;
+  authenticationSessionId?: string | null;
+}
+
+/** …/pay and …/confirm on the new card fields. */
+export interface VaultAnswer {
+  state: 'succeeded' | 'processing' | 'requires_action' | string;
+  routedPaymentId?: string | null;
+  paymentId?: string | null;
+  transactionId?: string | null;
+  nextAction?: NextAction | null;
+  /** A subscription checkout's answer once it succeeded: how the subscription stands (the API checkout's is a receipt). */
+  payment?: { status?: string; subscriptionRef?: string; paymentId?: string; transactionId?: string | null } | null;
 }
