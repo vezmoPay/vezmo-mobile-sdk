@@ -30,7 +30,8 @@ private fun vaultConfig(
     customerAddress = address,
 )
 
-private fun entry() = VaultEntry("4242424242424242", 12, 2030, "123", VaultBilling())
+/** A fresh card for each press (the session drops the number and security code once encrypted). */
+private fun entry(number: String = "4242424242424242") = VaultEntry(number, 12, 2030, "123", VaultBilling())
 
 private fun bankStep(url: String = "https://bank.example/3ds?sig=1") =
     VaultAnswer("requires_action", "rp_1", nextAction = NextAction("bank_step", url))
@@ -202,12 +203,17 @@ class VaultFormTest {
     }
 
     @Test
-    fun `an edit means a new payment`() {
-        var edits = 0
-        val form = VaultFormState(vaultConfig()) { edits++ }
-        form.cvc("1")
-        form.cvc("1")
-        assertEquals(1, edits)
+    fun `an email is checked as Vezmo checks it`() {
+        val form = VaultFormState(vaultConfig(email = null))
+        form.number("4242424242424242")
+        form.expiry("1230")
+        form.cvc("123")
+        for (bad in listOf("a@b", "avery@", "avery example@example.com", "avery@example")) {
+            form.email(bad)
+            assertEquals(bad, "Enter your email to pay.", form.problem(NOW))
+        }
+        form.email("avery.o'neil+shop@mail.example.com")
+        assertNull(form.problem(NOW))
     }
 }
 
@@ -260,15 +266,19 @@ class VaultSessionTest {
         t.api.status = SessionStatus("open", "pay_1", null)
         t.api.payAnswers += { throw VezmoApiError(VezmoError.Code.Network, "Check your connection and try again.", null) }
         t.api.payAnswers += { throw VezmoApiError(VezmoError.Code.Declined, "Your card was declined.", 400, "card_declined") }
-        t.session.payVault(entry())
+        val first = entry()
+        t.session.payVault(first)
         assertEquals(SessionPhase.Ready(VezmoError(VezmoError.Code.Network, "Check your connection and try again.")), t.snap.phase)
+        // The plaintext is dropped once encrypted; only the ciphertext is kept for the retry.
+        assertEquals("", first.number)
+        assertEquals("", first.cvc)
+        // Pay again: the held press first, exactly as it was. Declined for good: the card just typed goes, as a new press.
         t.session.payVault(entry())
-        assertEquals(SessionPhase.Ready(VezmoError(VezmoError.Code.Declined, "Your card was declined.")), t.snap.phase)
-        t.session.payVault(entry())
+        assertEquals(SessionPhase.Done(CheckoutResult.Succeeded("pay_1", "VT1")), t.snap.phase)
         val ids = t.api.pays.map { it.clientRequestId }
+        assertEquals(3, ids.size)
         assertEquals(ids[0], ids[1])
         assertNotEquals(ids[1], ids[2])
-        // The retry sends the very same encrypted card (Vezmo knows a press by it); a new press encrypts anew.
         assertEquals(t.api.pays[0].card, t.api.pays[1].card)
         assertNotEquals(t.api.pays[1].card, t.api.pays[2].card)
         assertEquals(4, t.encrypter.calls)
@@ -321,13 +331,49 @@ class VaultSessionTest {
     }
 
     @Test
-    fun `a card edit makes the next press a new payment`() = test { t ->
+    fun `another card after an unanswered press replays that press first`() = test { t ->
         t.api.status = SessionStatus("open", "pay_1", null)
         t.api.payAnswers += { throw VezmoApiError(VezmoError.Code.Network, "Check your connection and try again.", null) }
         t.session.payVault(entry())
-        t.session.vaultEdited()
+        // The buyer types another card: the first press is still Vezmo's to decide, so it goes again (and is paid).
+        val other = entry("5555555555554444")
+        t.session.payVault(other)
+        assertEquals(2, t.api.pays.size)
+        assertEquals(t.api.pays[0].clientRequestId, t.api.pays[1].clientRequestId)
+        assertEquals(t.api.pays[0].card, t.api.pays[1].card)
+        assertEquals(2, t.encrypter.calls)
+        assertEquals("", other.number)
+        assertEquals(Mark.Visa, Mark.forBrand(t.snap.paidMethod?.brand))
+        assertEquals(SessionPhase.Done(CheckoutResult.Succeeded("pay_1", "VT1")), t.snap.phase)
+    }
+
+    @Test
+    fun `closing with an unanswered press is processing, never canceled`() = test { t ->
+        t.api.status = SessionStatus("open", "pay_1", null)
+        t.api.payAnswer = { throw VezmoApiError(VezmoError.Code.Unknown, "Something went wrong. Please try again.", 503) }
         t.session.payVault(entry())
-        assertNotEquals(t.api.pays[0].clientRequestId, t.api.pays[1].clientRequestId)
+        assertTrue(t.snap.phase is SessionPhase.Ready)
+        assertEquals(CheckoutResult.Processing("pay_1"), t.session.closeRequested())
+    }
+
+    @Test
+    fun `confirm saying the card form changed is still this payment`() = test(prepare = { session.askGapsMs = listOf(60_000_000L) }) { t ->
+        t.api.payAnswer = { bankStep() }
+        t.api.confirmAnswer = { throw VezmoApiError(VezmoError.Code.Unknown, "Reload this page and try again.", 409, "card_engine_changed") }
+        t.session.payVault(entry())
+        // Read from the session (still Vezmo's to finish), never the old card form loaded again.
+        assertEquals(1, t.api.checkouts)
+        assertEquals(SessionPhase.Done(CheckoutResult.Succeeded("pay_1", "VT1")), t.snap.phase)
+    }
+
+    @Test
+    fun `confirm naming the payment in progress is asked again`() = test(prepare = { session.askGapsMs = listOf(60_000_000L) }) { t ->
+        t.api.payAnswer = { bankStep() }
+        t.api.confirmAnswers += { throw VezmoApiError(VezmoError.Code.Unknown, "Busy.", 409, "payment_in_progress", "rp_1") }
+        t.api.confirmAnswers += { throw VezmoApiError(VezmoError.Code.Declined, "Your card was declined.", 400, "card_declined") }
+        t.session.payVault(entry())
+        assertEquals(2, t.api.confirms.size)
+        assertEquals(SessionPhase.Ready(VezmoError(VezmoError.Code.Declined, "Your card was declined.")), t.snap.phase)
     }
 
     @Test

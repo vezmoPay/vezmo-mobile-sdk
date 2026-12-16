@@ -174,6 +174,8 @@ struct SubscriptionView: Decodable, Equatable {
   /// See `CheckoutConfig.cardEngine`.
   var cardEngine: String? = nil
   var cardFields: CardFieldIds? = nil
+  /// A payment of this checkout is under way at Vezmo (the new card fields).
+  var paymentPending: Bool? = nil
 }
 
 /// POST /subscription-checkout/:token/pay: the subscription twin of `PayResponse`.

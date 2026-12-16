@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
   Animated,
   BackHandler,
@@ -22,6 +22,23 @@ import type { BankStepOutcome } from './vault';
 // packages are never touched on today's sheet.
 const VaultForm = lazy(() => import('./VaultForm').then((m) => ({ default: m.VaultForm })));
 const BankStepModal = lazy(() => import('./VaultForm').then((m) => ({ default: m.BankStepModal })));
+
+/**
+ * Keeps a failure of the new card fields' native parts (not linked in this build: a JavaScript update, no pod install,
+ * Expo Go) inside the sheet: the merchant's app is never unmounted, the sheet answers instead (`onError`).
+ */
+export class Contained extends Component<{ onError(): void; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidCatch() {
+    this.props.onError();
+  }
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
 import { CardFlow, type CardFlowHandle } from './CardFlow';
 import { MethodsView, type MethodsViewHandle } from './MethodsView';
 import { QrForm, QrWaiting, type QrFormHandle } from './QrPanels';
@@ -304,18 +321,20 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
                   <QrWaiting session={session} method={phase.method} qr={phase.qr} amount={amount} p={p} s={s} />
                 ) : isVault(config) ? (
                   // The new card fields: the card only, typed here.
-                  <Suspense fallback={<RowsSkeleton s={s} rows={2} />}>
-                    <VaultForm
-                      ref={vaultForm}
-                      session={session}
-                      config={config}
-                      busy={paying}
-                      error={phase.name === 'ready' ? (phase.error?.message ?? null) : null}
-                      p={p}
-                      s={s}
-                      onPay={(entry) => void session.payVault(entry)}
-                    />
-                  </Suspense>
+                  <Contained onError={() => session.vaultUnavailable()}>
+                    <Suspense fallback={<RowsSkeleton s={s} rows={2} />}>
+                      <VaultForm
+                        ref={vaultForm}
+                        session={session}
+                        config={config}
+                        busy={paying}
+                        error={phase.name === 'ready' ? (phase.error?.message ?? null) : null}
+                        p={p}
+                        s={s}
+                        onPay={(entry) => void session.payVault(entry)}
+                      />
+                    </Suspense>
+                  </Contained>
                 ) : (
                   <>
                     {config.localOffer && (
@@ -502,9 +521,12 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
         </Animated.View>
       </KeyboardAvoidingView>
       {bankStep && (
-        <Suspense fallback={null}>
-          <BankStepModal url={bankStep.url} again={bankStep.again} p={p} s={s} onEnd={bankStep.end} />
-        </Suspense>
+        // No web view in this build: the step ends as the buyer closing it would (nothing charged; Pay again).
+        <Contained key={bankStep.url} onError={() => bankStep.end('closed')}>
+          <Suspense fallback={null}>
+            <BankStepModal url={bankStep.url} again={bankStep.again} p={p} s={s} onEnd={bankStep.end} />
+          </Suspense>
+        </Contained>
       )}
     </View>
   );

@@ -71,7 +71,6 @@ final class SheetController: UIViewController, BankStepPort {
     session.attachElement(element)
     session.attachCardFlow(cardFlow)
     session.attachBankStep(self)
-    vaultForm.onEdit = { [weak session] in session?.vaultEdited() }
 
     let root = SheetView(
       session: session,

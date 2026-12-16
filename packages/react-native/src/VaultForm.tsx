@@ -15,6 +15,7 @@ import {
   formatExpiry,
   formatNumber,
   isBankStepReturn,
+  isEmail,
   VaultEntry,
   vaultAsks,
   type BankStepOutcome,
@@ -74,17 +75,11 @@ const Fields = forwardRef<VaultFormHandle, VaultFormProps>(function Fields(props
     cardProblem(number, expiry, cvc) ??
     (asks.name && !name.trim()
       ? 'Enter your name.'
-      : asks.email && !email.includes('@')
+      : asks.email && !isEmail(email.trim())
         ? 'Enter your email to pay.'
         : asks.address && (country.length !== 2 || !postalCode.trim())
           ? 'Enter the card, the name on it, your country and postal code.'
           : null);
-
-  // Any change: the next press of Pay is a new payment.
-  const edit = (set: (v: string) => void) => (v: string) => {
-    set(v);
-    session.vaultEdited();
-  };
 
   useImperativeHandle(ref, () => ({
     submit() {
@@ -99,7 +94,7 @@ const Fields = forwardRef<VaultFormHandle, VaultFormProps>(function Fields(props
   const cardInput = (label: string, placeholder: string, value: string, set: (v: string) => void, extra: object = {}) => (
     <TextInput
       value={value}
-      onChangeText={edit(set)}
+      onChangeText={set}
       placeholder={placeholder}
       placeholderTextColor={p.onDisabled}
       keyboardType="number-pad"
@@ -116,7 +111,7 @@ const Fields = forwardRef<VaultFormHandle, VaultFormProps>(function Fields(props
       <Text style={s.label}>{label}</Text>
       <TextInput
         value={value}
-        onChangeText={edit(set)}
+        onChangeText={set}
         style={s.input}
         placeholderTextColor={p.onDisabled}
         autoCorrect={false}
@@ -210,7 +205,7 @@ const Fields = forwardRef<VaultFormHandle, VaultFormProps>(function Fields(props
               <Pressable
                 accessibilityRole="button"
                 onPress={() => {
-                  edit(setCountry)(item);
+                  setCountry(item);
                   setPicking(false);
                 }}
                 style={local.pickerRow}

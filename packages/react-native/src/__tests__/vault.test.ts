@@ -15,6 +15,7 @@ import {
   formatExpiry,
   formatNumber,
   isBankStepReturn,
+  isEmail,
   luhn,
   VaultEntry,
   type BankStepOutcome,
@@ -94,6 +95,13 @@ describe('the card checks', () => {
     expect(vaultAsks(bare)).toEqual({ name: true, email: true, address: true });
     expect(billingOf(bare, vaultAsks(bare), typed)).toEqual(typed);
     expect(vaultAsks({ ...vaultConfig, subscription: { mode: 'payment' } as any }).address).toBe(true);
+  });
+
+  it('an email is checked for its shape, not just an @', () => {
+    expect(isEmail('avery@example.com')).toBe(true);
+    expect(isEmail("o'neil+pay@mail.example.co.uk")).toBe(true);
+    for (const bad of ['@', 'a@', '@example.com', 'avery@example', 'avery@@example.com', 'avery example@example.com', 'avery@example.c'])
+      expect(isEmail(bad)).toBe(false);
   });
 
   it("the bank step ends on Vezmo's return page", () => {
@@ -240,10 +248,12 @@ describe('CheckoutSession on the new card fields', () => {
       .mockRejectedValueOnce(new VezmoApiError('declined', 'Your card was declined.', 400, 'card_declined'));
     await t.session.payVault(entry());
     expect(t.snap().phase).toEqual({ name: 'ready', error: { code: 'network', message: 'Check your connection and try again.' } });
-    await t.session.payVault(entry());
-    expect(t.snap().phase).toEqual({ name: 'ready', error: { code: 'declined', message: 'Your card was declined.' } });
-    await t.session.payVault(entry());
+    // Pay again: the unanswered press goes first, exactly as it was; its decline frees the card just typed.
+    const typed = entry();
+    await t.session.payVault(typed);
+    expect(t.snap().phase.name).toBe('done');
     const ids = t.api.payVault.mock.calls.map((c: any[]) => c[1].clientRequestId);
+    expect(ids).toHaveLength(3);
     expect(ids[0]).toBe(ids[1]);
     expect(ids[2]).not.toBe(ids[1]);
     // The retry sends the very same encrypted card (Vezmo knows a press by it); a new press encrypts anew.
@@ -251,6 +261,8 @@ describe('CheckoutSession on the new card fields', () => {
     expect(cards[0]).toBe(cards[1]);
     expect(cards[2]).not.toBe(cards[1]);
     expect(t.encrypter).toHaveBeenCalledTimes(4);
+    // Only the encrypted card is kept: the one typed is gone once sent.
+    expect([typed.number, typed.cvc]).toEqual(['', '']);
   });
 
   it("this card's payment already open (409 with its id): picked up through …/confirm", async () => {
@@ -266,14 +278,64 @@ describe('CheckoutSession on the new card fields', () => {
     expect(t.snap().phase).toEqual({ name: 'done', result: { status: 'succeeded', paymentId: 'pay_1', transactionId: 'VT1' } });
   });
 
-  it('a card edit makes the next press a new payment', async () => {
+  it('another card after an unanswered press: that press goes first', async () => {
     t.api.status.mockResolvedValue({ state: 'open', paymentId: 'pay_1', transactionId: null, livemode: false });
     t.api.payVault.mockRejectedValueOnce(new VezmoApiError('network', 'Check your connection and try again.', null));
     await t.session.payVault(entry());
-    t.session.vaultEdited();
+    // The buyer types another card: the first press is still Vezmo's to decide, so it goes again (and is paid).
+    const other = new VaultEntry('5555555555554444', 12, 2030, '123', {});
+    await t.session.payVault(other);
+    const [first, second] = t.api.payVault.mock.calls.map((c: any[]) => c[1]);
+    expect(t.api.payVault).toHaveBeenCalledTimes(2);
+    expect(second.clientRequestId).toBe(first.clientRequestId);
+    expect(second.card).toEqual(first.card);
+    expect(t.encrypter).toHaveBeenCalledTimes(2);
+    expect(other.number).toBe('');
+    expect(t.snap().paidMethod).toEqual({ type: 'card', brand: 'visa', last4: '4242', wallet: null });
+    expect(t.snap().phase).toEqual({ name: 'done', result: { status: 'succeeded', paymentId: 'pay_1', transactionId: 'VT1' } });
+  });
+
+  it('closing with an unanswered press is processing, never canceled', async () => {
+    t.api.status.mockResolvedValue({ state: 'open', paymentId: 'pay_1', transactionId: null, livemode: false });
+    t.api.payVault.mockRejectedValue(new VezmoApiError('unknown', 'Something went wrong. Please try again.', 503));
     await t.session.payVault(entry());
-    const ids = t.api.payVault.mock.calls.map((c: any[]) => c[1].clientRequestId);
-    expect(ids[0]).not.toBe(ids[1]);
+    expect(t.snap().phase.name).toBe('ready');
+    expect(await t.session.closeRequested()).toEqual({ status: 'processing', paymentId: 'pay_1' });
+  });
+
+  it('confirm saying the card form changed is still this payment', async () => {
+    t.api.payVault.mockResolvedValue(bankStep());
+    t.api.confirmVault.mockRejectedValue(new VezmoApiError('unknown', 'Reload this page and try again.', 409, 'card_engine_changed'));
+    await t.session.payVault(entry());
+    // Read from the session (still Vezmo's to finish), never the old card form loaded again.
+    expect(t.api.checkout).toHaveBeenCalledTimes(1);
+    expect(t.snap().phase).toEqual({ name: 'done', result: { status: 'succeeded', paymentId: 'pay_1', transactionId: 'VT1' } });
+  });
+
+  it('confirm naming the payment in progress is asked again', async () => {
+    t.api.payVault.mockResolvedValue(bankStep());
+    t.api.confirmVault
+      .mockRejectedValueOnce(new VezmoApiError('unknown', 'Busy.', 409, 'payment_in_progress', 'rp_1'))
+      .mockRejectedValueOnce(new VezmoApiError('declined', 'Your card was declined.', 400, 'card_declined'));
+    await t.session.payVault(entry());
+    expect(t.api.confirmVault).toHaveBeenCalledTimes(2);
+    expect(t.snap().phase).toEqual({ name: 'ready', error: { code: 'declined', message: 'Your card was declined.' } });
+  });
+
+  it('the new card fields missing from this app end as not available, before any press only', async () => {
+    t.session.vaultUnavailable();
+    expect(t.snap().phase).toEqual({
+      name: 'closed',
+      result: { status: 'failed', error: { code: 'not_available', message: expect.stringContaining('This app needs an update') } },
+    });
+    // After a press Vezmo hasn't decided, the sheet stays: closing it then says processing.
+    const u = setup();
+    await u.session.load();
+    u.api.status.mockResolvedValue({ state: 'open', paymentId: 'pay_1', transactionId: null, livemode: false });
+    u.api.payVault.mockRejectedValue(new VezmoApiError('network', 'Check your connection and try again.', null));
+    await u.session.payVault(entry());
+    u.session.vaultUnavailable();
+    expect(u.snap().phase.name).toBe('ready');
   });
 
   it('an answer that never came but paid is the receipt', async () => {

@@ -104,16 +104,33 @@ enum CardCheck {
   }
 }
 
-/// The card and who pays, for one press of Pay. Lives only until the card is encrypted; never printed.
-struct VaultEntry: CustomStringConvertible, CustomDebugStringConvertible {
-  var number: String
-  var expMonth: Int
-  var expYear: Int
-  var cvc: String
-  var billing: VaultBilling
+/// The card and who pays, for one press of Pay. Its number and security code are dropped once encrypted (`wipe`);
+/// never printed.
+final class VaultEntry: CustomStringConvertible, CustomDebugStringConvertible {
+  private(set) var number: String
+  let expMonth: Int
+  let expYear: Int
+  private(set) var cvc: String
+  let billing: VaultBilling
+  let last4: String
+  let brand: Mark?
 
-  var last4: String { String(number.suffix(4)) }
-  var brand: Mark? { CardBrand(number).mark }
+  init(number: String, expMonth: Int, expYear: Int, cvc: String, billing: VaultBilling) {
+    self.number = number
+    self.expMonth = expMonth
+    self.expYear = expYear
+    self.cvc = cvc
+    self.billing = billing
+    last4 = String(number.suffix(4))
+    brand = CardBrand(number).mark
+  }
+
+  /// The card in the clear is no longer needed (encrypted, or not sent).
+  func wipe() {
+    number = ""
+    cvc = ""
+  }
+
   var description: String { "VaultEntry(•••• \(last4))" }
   var debugDescription: String { description }
 }
@@ -299,13 +316,13 @@ private struct BankStepBar: View {
 /// session doesn't have them; the session's own are sent otherwise (a subscription's pay takes no fallback).
 @MainActor
 final class VaultFormModel: ObservableObject {
-  @Published var number = "" { didSet { edited(number, oldValue) } }
-  @Published var expiry = "" { didSet { edited(expiry, oldValue) } }
-  @Published var cvc = "" { didSet { edited(cvc, oldValue) } }
-  @Published var name = "" { didSet { edited(name, oldValue) } }
-  @Published var email = "" { didSet { edited(email, oldValue) } }
-  @Published var country = "" { didSet { edited(country, oldValue) } }
-  @Published var postalCode = "" { didSet { edited(postalCode, oldValue) } }
+  @Published var number = ""
+  @Published var expiry = ""
+  @Published var cvc = ""
+  @Published var name = ""
+  @Published var email = ""
+  @Published var country = ""
+  @Published var postalCode = ""
   /// The buyer pressed Pay once: problems show from now on.
   @Published var tried = false
   private(set) var askName = false
@@ -313,13 +330,7 @@ final class VaultFormModel: ObservableObject {
   private(set) var askAddress = false
   /// What the session already says about who pays.
   private var known = VaultBilling()
-  /// A change to what the buyer typed (the next Pay is a new payment).
-  var onEdit: (() -> Void)?
   private var seeded = false
-
-  private func edited(_ new: String, _ old: String) {
-    if new != old { onEdit?() }
-  }
 
   func seed(_ config: CheckoutConfig, region: String? = Locale.current.regionCode) {
     guard !seeded else { return }
@@ -344,7 +355,7 @@ final class VaultFormModel: ObservableObject {
   func problem(now: Date = Date()) -> String? {
     if let card = CardCheck.problem(number: number, expiry: expiry, cvc: cvc, now: now) { return card }
     if askName && name.trimmed.isEmpty { return "Enter your name." }
-    if askEmail && !email.trimmed.contains("@") { return "Enter your email to pay." }
+    if askEmail && !isEmail(email.trimmed) { return "Enter your email to pay." }
     if askAddress && (country.count != 2 || postalCode.trimmed.isEmpty) {
       return "Enter the card, the name on it, your country and postal code."
     }
@@ -374,6 +385,11 @@ final class VaultFormModel: ObservableObject {
 private extension String {
   var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
   var nonEmpty: String? { isEmpty ? nil : self }
+}
+
+/// An email address as Vezmo takes one (so the buyer never sees the server's own check).
+func isEmail(_ s: String) -> Bool {
+  s.range(of: #"^[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$"#, options: .regularExpression) != nil
 }
 
 /// The card fields in the sheet: number, expiry and security code in one field group (as the web checkout), then what

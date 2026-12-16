@@ -306,6 +306,8 @@ internal data class CheckoutConfig(
     val cardFields: CardFieldIds? = null,
     /** The address the business sent with the session: its country and postal code are not asked again. */
     val customerAddress: CustomerAddress? = null,
+    /** A subscription checkout: a payment of it is under way at Vezmo (the new card fields). */
+    val paymentPending: Boolean = false,
 ) {
     /** The new card fields take this payment (card only). */
     val vault get() = cardEngine == "vault" && cardFields != null
@@ -348,6 +350,7 @@ internal data class CheckoutConfig(
                 processingCountry = v.str("processingCountry"),
                 cardEngine = v.str("cardEngine"),
                 cardFields = v.optJSONObject("cardFields")?.let(CardFieldIds::from),
+                paymentPending = v.optBoolean("paymentPending"),
             )
         }
 

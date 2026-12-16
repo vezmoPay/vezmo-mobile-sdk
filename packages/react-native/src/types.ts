@@ -153,6 +153,8 @@ export interface SubscriptionView {
   /** See `CheckoutConfig.cardEngine`. */
   cardEngine?: CheckoutConfig['cardEngine'];
   cardFields?: CardFieldIds | null;
+  /** A payment of this checkout is under way at Vezmo (the new card fields). */
+  paymentPending?: boolean;
 }
 
 export type MethodKey =

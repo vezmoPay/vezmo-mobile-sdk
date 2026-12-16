@@ -177,16 +177,26 @@ internal object CardCheck {
     }
 }
 
-/** The card and who pays, for one press of Pay. Lives only until the card is encrypted; never printed. */
+/** The card and who pays, for one press of Pay. Its number and security code are dropped once encrypted; never printed. */
 internal class VaultEntry(
-    val number: String,
+    number: String,
     val expMonth: Int,
     val expYear: Int,
-    val cvc: String,
+    cvc: String,
     val billing: VaultBilling,
 ) {
-    val last4 get() = number.takeLast(4)
-    val brand get() = CardBrand.of(number)
+    var number = number
+        private set
+    var cvc = cvc
+        private set
+    val last4 = number.takeLast(4)
+    val brand = CardBrand.of(number)
+
+    /** The card in the clear is no longer needed (encrypted, or not sent). */
+    fun wipe() {
+        number = ""
+        cvc = ""
+    }
 
     override fun toString() = "VaultEntry(•••• $last4)"
 }
@@ -351,7 +361,7 @@ internal fun BankStepDialog(request: BankStepRequest) {
  * doesn't have them, and the session's own are sent otherwise (a subscription's pay takes no fallback); a subscription
  * always asks country and postal code.
  */
-internal class VaultFormState(config: CheckoutConfig, region: String? = Locale.getDefault().country, private val onEdit: () -> Unit = {}) {
+internal class VaultFormState(config: CheckoutConfig, region: String? = Locale.getDefault().country) {
     val askName = config.customerName.isNullOrBlank()
     val askEmail = config.customerEmail.isNullOrBlank()
     val askAddress = config.subscription != null ||
@@ -386,27 +396,40 @@ internal class VaultFormState(config: CheckoutConfig, region: String? = Locale.g
     var tried by mutableStateOf(false)
         private set
 
-    private fun edit(old: String, new: String, set: (String) -> Unit) {
-        if (old != new) {
-            set(new)
-            onEdit()
-        }
+    fun number(v: String) {
+        number = CardCheck.formatNumber(v)
     }
 
-    fun number(v: String) = edit(number, CardCheck.formatNumber(v)) { number = it }
-    fun expiry(v: String) = edit(expiry, CardCheck.formatExpiry(v)) { expiry = it }
-    fun cvc(v: String) = edit(cvc, CardCheck.digits(v).take(4)) { cvc = it }
-    fun name(v: String) = edit(name, v) { name = it }
-    fun email(v: String) = edit(email, v) { email = it }
-    fun country(v: String) = edit(country, v) { country = it }
-    fun postalCode(v: String) = edit(postalCode, v) { postalCode = it }
+    fun expiry(v: String) {
+        expiry = CardCheck.formatExpiry(v)
+    }
+
+    fun cvc(v: String) {
+        cvc = CardCheck.digits(v).take(4)
+    }
+
+    fun name(v: String) {
+        name = v
+    }
+
+    fun email(v: String) {
+        email = v
+    }
+
+    fun country(v: String) {
+        country = v
+    }
+
+    fun postalCode(v: String) {
+        postalCode = v
+    }
 
     val brand get() = CardBrand.of(CardCheck.digits(number))
 
     fun problem(now: Calendar = Calendar.getInstance()): String? {
         CardCheck.problem(number, expiry, cvc, now)?.let { return it }
         if (askName && name.isBlank()) return "Enter your name."
-        if (askEmail && !email.trim().contains('@')) return "Enter your email to pay."
+        if (askEmail && !isEmail(email.trim())) return "Enter your email to pay."
         if (askAddress && (country.length != 2 || postalCode.isBlank())) return "Enter the card, the name on it, your country and postal code."
         return null
     }
@@ -431,6 +454,9 @@ internal class VaultFormState(config: CheckoutConfig, region: String? = Locale.g
         )
     }
 }
+
+/** An email address as Vezmo takes one (so the buyer never sees the server's own check). */
+internal fun isEmail(s: String) = Regex("^[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}$").matches(s)
 
 private val COUNTRIES: List<Pair<String, String>> by lazy {
     Locale.getISOCountries()

@@ -289,7 +289,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SheetBody(
         else -> null
     }
     // The new card fields' card and who pays (kept while the sheet shows the form).
-    val vaultForm = if (config.vault) remember(config.cardFields) { VaultFormState(config) { session.vaultEdited() } } else null
+    val vaultForm = if (config.vault) remember(config.cardFields) { VaultFormState(config) } else null
     // What went wrong shows under the form or the list, maybe below the fold: bring it into view.
     val scope = rememberCoroutineScope()
     val failed = (phase as? SessionPhase.Ready)?.error

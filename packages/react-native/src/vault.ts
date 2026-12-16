@@ -1,7 +1,7 @@
 // The new card fields (a business on Vezmo's new card stack): the card typed in the sheet, its number and security code
 // encrypted on the phone by the card vault's own SDK at Pay, never kept or sent in the clear; Vezmo's server pays it.
 import type { VezmoApiError } from './api';
-import type { CheckoutConfig, NextAction, VaultBilling } from './types';
+import type { CheckoutConfig, NextAction, VaultBilling, VaultCard } from './types';
 
 export type CardBrand = 'visa' | 'mastercard' | 'amex' | 'discover' | 'other';
 
@@ -105,20 +105,24 @@ export function cardProblem(number: string, expiry: string, cvc: string, now = n
   return null;
 }
 
-/** The card and who pays, for one press of Pay. Lives only until the card is encrypted; never printed. */
+/** The card and who pays, for one press of Pay. Its number and security code are dropped once encrypted; never printed. */
 export class VaultEntry {
+  readonly last4: string;
+  readonly brand: CardBrand;
   constructor(
-    readonly number: string,
+    public number: string,
     readonly expMonth: number,
     readonly expYear: number,
-    readonly cvc: string,
+    public cvc: string,
     readonly billing: VaultBilling,
-  ) {}
-  get last4() {
-    return this.number.slice(-4);
+  ) {
+    this.last4 = number.slice(-4);
+    this.brand = cardBrand(number);
   }
-  get brand() {
-    return cardBrand(this.number);
+  /** The card in the clear is no longer needed (encrypted, or not sent). */
+  wipe() {
+    this.number = '';
+    this.cvc = '';
   }
   toString() {
     return `VaultEntry(•••• ${this.last4})`;
@@ -126,6 +130,18 @@ export class VaultEntry {
   toJSON() {
     return this.toString();
   }
+}
+
+/**
+ * A press of Pay that Vezmo hasn't decided yet: its id, its card encrypted once and who pays. It is sent again exactly
+ * as it was (Vezmo knows a press by them) before any other, until Vezmo decides it. Never the card in the clear.
+ */
+export interface VaultPress {
+  id: string;
+  card: VaultCard;
+  billing: VaultBilling;
+  last4: string;
+  brand: string | null;
 }
 
 /** Encrypts one card value for the card vault (the sheet's provider; a fake in tests). */
@@ -167,6 +183,12 @@ export function askAgain(e: VezmoApiError): boolean {
   const s = e.httpStatus;
   return s == null || s === 408 || s === 429 || s >= 500 || e.reason === 'payment_in_progress';
 }
+
+/** Vezmo refused the held press for good (a decline, a request it can't take): the card just typed may go instead. */
+export const freesPress = (e: VezmoApiError) => definite(e) && e.reason !== 'card_engine_changed';
+
+/** An email address as Vezmo takes one (so the buyer never sees the server's own check). */
+export const isEmail = (s: string) => /^[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/.test(s);
 
 /**
  * …/pay got no answer to trust (none, a time-out, a server error, an answer it couldn't read): the payment may have
