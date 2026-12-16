@@ -7,12 +7,15 @@ struct VezmoAPIError: Error, Equatable {
   let httpStatus: Int?
   /// The API's own error code when it sent one (e.g. `local_price_changed`).
   let reason: String?
+  /// The new card fields: the payment a refusal is about (`payment_in_progress`: this card's payment already open).
+  let routedPaymentId: String?
 
-  init(_ code: VezmoError.Code, _ message: String, httpStatus: Int? = nil, reason: String? = nil) {
+  init(_ code: VezmoError.Code, _ message: String, httpStatus: Int? = nil, reason: String? = nil, routedPaymentId: String? = nil) {
     self.code = code
     self.message = message
     self.httpStatus = httpStatus
     self.reason = reason
+    self.routedPaymentId = routedPaymentId
   }
 
   var vezmoError: VezmoError { VezmoError(code: code, message: message) }
@@ -187,7 +190,13 @@ struct VezmoAPI: CheckoutAPI {
       ?? (firstError?["message"] as? String).flatMap { $0.isEmpty ? nil : $0 }
       ?? Self.fallbackMessage
     let reason = firstError?["code"] as? String
-    throw VezmoAPIError(Self.code(status: status, reason: reason), message, httpStatus: status, reason: reason)
+    throw VezmoAPIError(
+      Self.code(status: status, reason: reason),
+      message,
+      httpStatus: status,
+      reason: reason,
+      routedPaymentId: firstError?["routedPaymentId"] as? String
+    )
   }
 
   static let fallbackMessage = "Something went wrong. Please try again."

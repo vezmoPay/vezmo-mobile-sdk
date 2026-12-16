@@ -51,6 +51,7 @@ private func vaultConfig(name: String? = "Avery Example", email: String? = "aver
 }
 
 private let entry = VaultEntry(number: "4242424242424242", expMonth: 12, expYear: 2030, cvc: "123", billing: VaultBilling())
+private let PAID = VaultAnswer(state: "succeeded", routedPaymentId: "rp_1", paymentId: "pay_1", transactionId: "VT1")
 
 private func bankStep(_ url: String = "https://bank.example/3ds?sig=1", rp: String = "rp_1") -> VaultAnswer {
   VaultAnswer(state: "requires_action", routedPaymentId: rp, nextAction: NextAction(type: "bank_step", url: url, authenticationSessionId: nil))
@@ -193,6 +194,10 @@ final class VaultSessionTests: XCTestCase {
     let ids = api.vaultPays.map(\.clientRequestId)
     XCTAssertEqual(ids[0], ids[1])
     XCTAssertNotEqual(ids[1], ids[2])
+    // The retry sends the very same encrypted card (Vezmo knows a press by it); a new press encrypts anew.
+    XCTAssertEqual(api.vaultPays[0].card, api.vaultPays[1].card)
+    XCTAssertNotEqual(api.vaultPays[1].card, api.vaultPays[2].card)
+    XCTAssertEqual(encrypter.calls, 4)
 
     // A card edit after an answer that never came: a new payment.
     await start()
@@ -202,6 +207,45 @@ final class VaultSessionTests: XCTestCase {
     session.vaultEdited()
     await session.payVault(entry)
     XCTAssertNotEqual(api.vaultPays[0].clientRequestId, api.vaultPays[1].clientRequestId)
+  }
+
+  func testThisCardsPaymentAlreadyOpenIsPickedUpThroughConfirm() async {
+    await start()
+    api.vaultPayAnswer = {
+      throw VezmoAPIError(.unknown, "Another payment for this is starting. Try again in a moment.", httpStatus: 409,
+                          reason: "payment_in_progress", routedPaymentId: "rp_open")
+    }
+    api.vaultConfirmOnce = [{ bankStep() }]
+    await session.payVault(entry)
+    // Never asked again as "in progress": the open payment is the answer.
+    XCTAssertEqual(api.vaultPays.count, 1)
+    XCTAssertEqual(api.vaultConfirms.first, "rp_open")
+    XCTAssertEqual(bank.opened.count, 1)
+    XCTAssertEqual(snap.phase, .done(.succeeded(paymentId: "pay_1", transactionId: "VT1", subscription: nil)))
+  }
+
+  func testADeclineSeenOnlyOnTheSessionMakesTheNextPressANewPayment() async {
+    await start()
+    api.vaultPayOnce = [{ VaultAnswer(state: "processing", routedPaymentId: "rp_1") }]
+    api.statusOnce = [SessionStatus(state: "failed", paymentId: "pay_1", transactionId: nil)]
+    await session.payVault(entry)
+    XCTAssertTrue(snap.phase.isReady)
+    await session.payVault(entry)
+    XCTAssertNotEqual(api.vaultPays[0].clientRequestId, api.vaultPays[1].clientRequestId)
+  }
+
+  func testTodaysCardFormReloadsWhenTheBusinessMovedMeanwhile() async {
+    await start(makeConfig(enabled: ["card": true, "klarna": true], localOffer: nil))
+    let element = FakeElement()
+    session.attachElement(element)
+    api.config = vaultConfig()
+    api.payAnswer = { throw VezmoAPIError(.unknown, "Reload this page and try again.", httpStatus: 409, reason: "card_engine_changed") }
+    session.setOption("Klarna")
+    session.pay()
+    await session.onConfirmationToken("ctoken_1")
+    XCTAssertEqual(element.resolutions, [[nil, notCompleted]])
+    XCTAssertEqual(snap.config?.vault, true)
+    XCTAssertFalse(snap.phase.isClosed)
   }
 
   func testAnAnswerThatNeverCameButPaidIsTheReceipt() async {
@@ -265,6 +309,13 @@ final class VaultSessionTests: XCTestCase {
     api.vaultConfirmAnswer = { bankStep("https://bank.example/3ds?sig=2") }
     await session.payVault(entry)
     XCTAssertEqual(snap.phase, .ready(error: VezmoError(code: .unknown, message: bankStepClosed)))
+    // Pay again: the same payment (still open at Vezmo) and its bank page again, never a new payment.
+    api.vaultConfirmAnswer = { PAID }
+    await session.payVault(entry)
+    XCTAssertEqual(api.vaultPays[1].clientRequestId, api.vaultPays[0].clientRequestId)
+    XCTAssertEqual(api.vaultPays[1].card, api.vaultPays[0].card)
+    XCTAssertEqual(bank.opened.count, 2)
+    XCTAssertEqual(snap.phase, .done(.succeeded(paymentId: "pay_1", transactionId: "VT1", subscription: nil)))
   }
 
   func testVezmoDecidingWhileTheBanksPageIsOpenClosesIt() async {
@@ -327,6 +378,7 @@ final class VaultSessionTests: XCTestCase {
   func testTheBanksStepEndsOnVezmosReturnPage() {
     XCTAssertTrue(isBankStepReturn(URL(string: "https://user.dev.vezmo.com/pay/return?s=t&rp=rp_1")))
     XCTAssertTrue(isBankStepReturn(URL(string: "https://user.vezmo.com/pay/return/")))
+    XCTAssertFalse(isBankStepReturn(URL(string: "http://user.vezmo.com/pay/return")))
     XCTAssertFalse(isBankStepReturn(URL(string: "https://bank.example/3ds")))
     XCTAssertFalse(isBankStepReturn(URL(string: "acme://pay/return")))
   }

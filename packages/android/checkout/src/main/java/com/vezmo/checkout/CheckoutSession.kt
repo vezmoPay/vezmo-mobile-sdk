@@ -156,6 +156,9 @@ internal class CheckoutSession(
      */
     private var vaultRequestId: String? = null
 
+    /** That press's card, encrypted once: its retries send the very same (Vezmo knows a press by it). */
+    private var vaultCard: VaultCard? = null
+
     /** How long the sheet waits between asks while a bank's page is open, and between tries of a payment in progress. */
     var askGapsMs = listOf(1_500L, 1_500L, 1_500L, 1_500L, 3_000L, 5_000L, 8_000L)
     var askCapMs = 10_000L
@@ -461,11 +464,18 @@ internal class CheckoutSession(
                     return
                 }
             }
-            val error = if (e.reason == "local_price_changed") {
-                refreshOffer()
-                VezmoError(VezmoError.Code.Unknown, PRICE_CHANGED)
-            } else {
-                e.toVezmoError()
+            val error = when (e.reason) {
+                "local_price_changed" -> {
+                    refreshOffer()
+                    VezmoError(VezmoError.Code.Unknown, PRICE_CHANGED)
+                }
+                // The business moved to the new card fields since the sheet opened: the checkout again, so the sheet
+                // shows them.
+                "card_engine_changed" -> {
+                    refreshOffer()
+                    VezmoError(VezmoError.Code.Unknown, DEFAULT_ERROR)
+                }
+                else -> e.toVezmoError()
             }
             lastError = error
             resolve(null, error.message)
@@ -617,8 +627,12 @@ internal class CheckoutSession(
 
     // ── the new card fields ────────────────────────────────────────────────
     /** The buyer changed the card or who pays: the next press of Pay is a new payment. */
-    fun vaultEdited() {
+    fun vaultEdited() = vaultDecided()
+
+    /** The press is decided (or the card changed): the next one is a new payment. */
+    private fun vaultDecided() {
         vaultRequestId = null
+        vaultCard = null
     }
 
     /**
@@ -630,36 +644,39 @@ internal class CheckoutSession(
         if (snapshot.phase !is SessionPhase.Ready || config == null || !config.vault) return
         val ids = config.cardFields ?: return
         set { copy(phase = SessionPhase.Paying, paidWith = "•••• ${entry.last4}", paidMethod = PaidMethod("card", entry.brand.mark?.name?.lowercase(), entry.last4, null)) }
-        val card = try {
+        val kept = vaultCard?.takeIf { vaultRequestId != null }
+        val card = kept ?: try {
             VaultCard(encrypter.encrypt(entry.number, ids), encrypter.encrypt(entry.cvc, ids), entry.expMonth, entry.expYear)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             return vaultReady(VezmoError(VezmoError.Code.Unknown, DEFAULT_ERROR))
         }
-        val requestId = vaultRequestId ?: UUID.randomUUID().toString()
+        val requestId = if (kept != null) vaultRequestId!! else UUID.randomUUID().toString()
         vaultRequestId = requestId
+        vaultCard = card
         var answer = try {
             retryingInProgress { api.payVault(token, card, entry.billing, requestId, subscription) }
         } catch (e: VezmoApiError) {
-            return vaultRefused(e)
+            val open = e.routedPaymentId?.takeIf { e.reason == "payment_in_progress" } ?: return vaultRefused(e)
+            // This card's payment of the checkout is open already (its bank step left earlier): carry on with that one.
+            try {
+                retryingInProgress { confirmVaultAnswer(open) }
+            } catch (e2: VezmoApiError) {
+                return vaultRefused(e2)
+            }
         }
         var steps = 0
         while (answer.state == "requires_action") {
             val rp = answer.routedPaymentId ?: break
             val step = answer.nextAction ?: break
-            if (steps >= MAX_BANK_STEPS) {
-                vaultRequestId = null
-                return vaultReady(VezmoError(VezmoError.Code.Declined, BANK_STEP_AGAIN))
-            }
+            // The payment stays open at Vezmo: the next press picks it up again (same id, same card).
+            if (steps >= MAX_BANK_STEPS) return vaultReady(VezmoError(VezmoError.Code.Declined, BANK_STEP_AGAIN))
             steps++
             // ponytail: the vault's own 3D Secure has no native SDK and no page of ours to open yet; only today's
             // processor's bank page is taken. Add a web page for `authenticate` when a processor that needs it is routed to.
             val url = step.url
-            if (step.type != "bank_step" || url.isNullOrEmpty()) {
-                vaultRequestId = null
-                return vaultReady(VezmoError(VezmoError.Code.Unknown, DEFAULT_ERROR))
-            }
+            if (step.type != "bank_step" || url.isNullOrEmpty()) return vaultReady(VezmoError(VezmoError.Code.Unknown, DEFAULT_ERROR))
             when (val raced = bankStepRace(url, steps > 1, rp, step)) {
                 is Raced.Answer -> answer = raced.answer
                 is Raced.Refusal -> return vaultRefused(raced.error)
@@ -672,7 +689,6 @@ internal class CheckoutSession(
                         return vaultRefused(e)
                     }
                     if (raced.outcome == BankStepOutcome.Closed && answer.state == "requires_action") {
-                        vaultRequestId = null
                         return vaultReady(VezmoError(VezmoError.Code.Unknown, BANK_STEP_CLOSED))
                     }
                 }
@@ -741,7 +757,7 @@ internal class CheckoutSession(
             try {
                 return call()
             } catch (e: VezmoApiError) {
-                if (e.reason != "payment_in_progress" || tries >= 4) throw e
+                if (e.reason != "payment_in_progress" || e.routedPaymentId != null || tries >= 4) throw e
                 tries++
                 delay(retryGapMs)
             }
@@ -750,9 +766,9 @@ internal class CheckoutSession(
 
     /** The payment is decided (or still being decided): the result. */
     private suspend fun vaultFinish(answer: VaultAnswer) {
-        vaultRequestId = null
         when (answer.state) {
             "succeeded" -> {
+                vaultDecided()
                 val config = snapshot.config
                 val result = if (subscription) {
                     val ref = answer.subscriptionRef ?: config?.subscription?.ref ?: ""
@@ -762,7 +778,11 @@ internal class CheckoutSession(
                 }
                 set { copy(phase = SessionPhase.Done(result)) }
             }
-            "processing" -> vaultSettled()
+            "processing" -> {
+                vaultDecided()
+                vaultSettled()
+            }
+            // Not decided (an answer it couldn't read): the next press asks about the same payment.
             else -> vaultReady(VezmoError(VezmoError.Code.Unknown, DEFAULT_ERROR))
         }
     }
@@ -774,8 +794,11 @@ internal class CheckoutSession(
             return set { copy(phase = SessionPhase.Done(CheckoutResult.Processing(null, SubscriptionResult(ref, SubscriptionResult.Status.Incomplete)))) }
         }
         val result = settledResult()
-        // A decline seen here was decided after Pay: the buyer may try again.
-        if (result is CheckoutResult.Failed) return vaultReady(result.error)
+        // A decline seen here was decided after Pay: the buyer may try again, with a new payment.
+        if (result is CheckoutResult.Failed) {
+            vaultDecided()
+            return vaultReady(result.error)
+        }
         set { copy(phase = SessionPhase.Done(result)) }
     }
 
@@ -783,12 +806,12 @@ internal class CheckoutSession(
     private suspend fun vaultRefused(e: VezmoApiError) {
         when (e.reason) {
             "already_paid" -> {
-                vaultRequestId = null
+                vaultDecided()
                 return close(e)
             }
             "card_engine_changed" -> {
                 // The business's card form changed since the sheet opened: the new one, then the buyer pays again.
-                vaultRequestId = null
+                vaultDecided()
                 runCatching { fetchConfig() }.getOrNull()?.let { apply(it, false) }
                 return vaultReady(VezmoError(VezmoError.Code.Unknown, DEFAULT_ERROR))
             }
@@ -799,12 +822,12 @@ internal class CheckoutSession(
         // No answer to trust: the payment may have gone through. Vezmo says; else the same press may be sent again.
         if (outcomeUnknown(e)) {
             paidAfterNoAnswer()?.let { paid ->
-                vaultRequestId = null
+                vaultDecided()
                 return set { copy(phase = SessionPhase.Done(paid)) }
             }
             return vaultReady(if (e.code == VezmoError.Code.Network) e.toVezmoError() else VezmoError(VezmoError.Code.Unknown, DEFAULT_ERROR))
         }
-        vaultRequestId = null
+        vaultDecided()
         // `card_changed` and other refusals: start Pay again.
         vaultReady(if (e.reason == "card_changed") VezmoError(VezmoError.Code.Unknown, DEFAULT_ERROR) else e.toVezmoError())
     }

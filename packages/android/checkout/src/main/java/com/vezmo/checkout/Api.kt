@@ -25,6 +25,8 @@ internal class VezmoApiError(
     val httpStatus: Int?,
     /** The API's own error code when it sent one (e.g. `local_price_changed`). */
     val reason: String? = null,
+    /** The new card fields: the payment a refusal is about (`payment_in_progress`: this card's payment already open). */
+    val routedPaymentId: String? = null,
 ) : Exception(message) {
     fun toVezmoError() = VezmoError(code, message)
 }
@@ -107,7 +109,7 @@ internal class VezmoApi(
         val message = json?.str("message")?.ifEmpty { null }
             ?: first?.str("message")?.ifEmpty { null }
             ?: "Something went wrong. Please try again."
-        throw VezmoApiError(codeFor(res.status, first?.str("code")), message, res.status, first?.str("code"))
+        throw VezmoApiError(codeFor(res.status, first?.str("code")), message, res.status, first?.str("code"), first?.str("routedPaymentId"))
     }
 
     override suspend fun checkout(token: String, currency: String?): CheckoutConfig {

@@ -125,6 +125,8 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
     const links = Linking.addEventListener('url', ({ url }) => cardFlow.current?.handleURL(url));
     return () => {
       links.remove();
+      // A bank page still open ends with the sheet (Vezmo is no longer asked about it).
+      (ending as ((outcome: BankStepOutcome) => void) | null)?.('closed');
       session.attachElement(null);
       session.attachCardFlow(null);
       session.attachBankStep(null);

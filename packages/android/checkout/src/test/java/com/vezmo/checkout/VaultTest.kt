@@ -49,7 +49,9 @@ private class VaultApi(var config: CheckoutConfig = vaultConfig()) : CheckoutApi
     val confirmAnswers = ArrayDeque<() -> VaultAnswer>()
     var confirmAnswer: () -> VaultAnswer = { PAID }
     var status = SessionStatus("succeeded", "pay_1", "VT1")
+    val statuses = ArrayDeque<SessionStatus>()
     var subscriptionView: CheckoutConfig? = null
+    var payError: VezmoApiError? = null
 
     override suspend fun checkout(token: String, currency: String?): CheckoutConfig {
         checkouts++
@@ -66,11 +68,12 @@ private class VaultApi(var config: CheckoutConfig = vaultConfig()) : CheckoutApi
         return (confirmAnswers.removeFirstOrNull() ?: confirmAnswer)()
     }
 
-    override suspend fun status(token: String) = status
+    override suspend fun status(token: String) = statuses.removeFirstOrNull() ?: status
 
     override suspend fun subscription(token: String, currency: String?) = subscriptionView ?: error("not a subscription")
 
-    override suspend fun pay(token: String, confirmationToken: String, localOffer: String?, returnUrl: String?): PayResponse = error("today's card form")
+    override suspend fun pay(token: String, confirmationToken: String, localOffer: String?, returnUrl: String?): PayResponse =
+        throw payError ?: IllegalStateException("today's card form")
 
     override suspend fun intent(token: String, localOffer: String?): SessionIntent = error("today's card form")
 
@@ -151,6 +154,7 @@ class CardCheckTest {
     fun `the bank step ends on Vezmo's return page`() {
         assertTrue(isBankStepReturn("https://user.dev.vezmo.com/pay/return?s=t&rp=rp_1"))
         assertTrue(isBankStepReturn("https://user.vezmo.com/pay/return/"))
+        assertFalse(isBankStepReturn("http://user.vezmo.com/pay/return"))
         assertFalse(isBankStepReturn("https://bank.example/3ds"))
         assertFalse(isBankStepReturn("acme://pay/return"))
         assertFalse(isBankStepReturn(null))
@@ -264,6 +268,56 @@ class VaultSessionTest {
         val ids = t.api.pays.map { it.clientRequestId }
         assertEquals(ids[0], ids[1])
         assertNotEquals(ids[1], ids[2])
+        // The retry sends the very same encrypted card (Vezmo knows a press by it); a new press encrypts anew.
+        assertEquals(t.api.pays[0].card, t.api.pays[1].card)
+        assertNotEquals(t.api.pays[1].card, t.api.pays[2].card)
+        assertEquals(4, t.encrypter.calls)
+    }
+
+    @Test
+    fun `this card's payment already open is picked up through confirm`() = test { t ->
+        t.api.payAnswer = {
+            throw VezmoApiError(VezmoError.Code.Unknown, "Another payment for this is starting. Try again in a moment.", 409, "payment_in_progress", "rp_open")
+        }
+        t.api.confirmAnswers += { bankStep() }
+        t.session.payVault(entry())
+        // Never asked again as "in progress": the open payment is the answer.
+        assertEquals(1, t.api.pays.size)
+        assertEquals("rp_open", t.api.confirms.first())
+        assertEquals(1, t.bank.opened.size)
+        assertEquals(SessionPhase.Done(CheckoutResult.Succeeded("pay_1", "VT1")), t.snap.phase)
+    }
+
+    @Test
+    fun `a decline seen only on the session makes the next press a new payment`() = test { t ->
+        t.api.payAnswers += { VaultAnswer("processing", "rp_1") }
+        t.api.statuses += SessionStatus("failed", "pay_1", null)
+        t.session.payVault(entry())
+        assertTrue(t.snap.phase is SessionPhase.Ready)
+        t.session.payVault(entry())
+        assertNotEquals(t.api.pays[0].clientRequestId, t.api.pays[1].clientRequestId)
+    }
+
+    @Test
+    fun `today's card form reloads when the business moved meanwhile`() = test(prepare = { api.config = config(enabledMethods = setOf("card", "klarna"), localOffer = null) }) { t ->
+        val resolved = mutableListOf<Pair<String?, String?>>()
+        t.session.attachElement(object : ElementPort {
+            override fun confirm() = Unit
+
+            override fun resolveConfirmation(clientSecret: String?, errorMessage: String?) {
+                resolved += clientSecret to errorMessage
+            }
+
+            override fun clearSelection() = Unit
+        })
+        t.api.config = vaultConfig()
+        t.api.payError = VezmoApiError(VezmoError.Code.Unknown, "Reload this page and try again.", 409, "card_engine_changed")
+        t.session.setOption("Klarna")
+        t.session.pay()
+        t.session.onConfirmationToken("ctoken_1")
+        assertEquals(listOf(null to DEFAULT_ERROR), resolved)
+        assertEquals(true, t.snap.config?.vault)
+        assertFalse(t.snap.phase is SessionPhase.Closed)
     }
 
     @Test
@@ -333,6 +387,13 @@ class VaultSessionTest {
         t.api.confirmAnswer = { bankStep("https://bank.example/3ds?sig=2") }
         t.session.payVault(entry())
         assertEquals(SessionPhase.Ready(VezmoError(VezmoError.Code.Unknown, BANK_STEP_CLOSED)), t.snap.phase)
+        // Pay again: the same payment (still open at Vezmo) and its bank page again, never a new payment.
+        t.api.confirmAnswer = { PAID }
+        t.session.payVault(entry())
+        assertEquals(t.api.pays[0].clientRequestId, t.api.pays[1].clientRequestId)
+        assertEquals(t.api.pays[0].card, t.api.pays[1].card)
+        assertEquals(2, t.bank.opened.size)
+        assertEquals(SessionPhase.Done(CheckoutResult.Succeeded("pay_1", "VT1")), t.snap.phase)
     }
 
     @Test

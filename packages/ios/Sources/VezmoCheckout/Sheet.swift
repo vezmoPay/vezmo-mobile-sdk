@@ -118,6 +118,8 @@ final class SheetController: UIViewController, BankStepPort {
   // MARK: BankStepPort
 
   func openBankStep(_ url: URL, again: Bool) async -> BankStepOutcome {
+    // Something else is showing over the sheet: the page can't open now (the buyer presses Pay again).
+    guard presentedViewController == nil else { return .closed }
     let outcome = await withCheckedContinuation { (done: CheckedContinuation<BankStepOutcome, Never>) in
       let page = BankStepController(url: url, again: again, look: look) { done.resume(returning: $0) }
       bankStepPage = page

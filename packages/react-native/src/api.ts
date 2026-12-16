@@ -30,17 +30,21 @@ export class VezmoApiError extends Error {
   readonly httpStatus: number | null;
   /** The API's own error code when it sent one (e.g. `local_price_changed`). */
   readonly reason: string | null;
+  /** The new card fields: the payment a refusal is about (`payment_in_progress`: this card's payment already open). */
+  readonly routedPaymentId: string | null;
   constructor(
     code: VezmoError['code'],
     message: string,
     httpStatus: number | null,
     reason: string | null = null,
+    routedPaymentId: string | null = null,
   ) {
     super(message);
     this.name = 'VezmoApiError';
     this.code = code;
     this.httpStatus = httpStatus;
     this.reason = reason;
+    this.routedPaymentId = routedPaymentId;
   }
   toVezmoError(): VezmoError {
     return { code: this.code, message: this.message };
@@ -96,7 +100,8 @@ export class VezmoApi {
       json?.errors?.[0]?.message ||
       FALLBACK_MESSAGE;
     const reason = typeof json?.errors?.[0]?.code === 'string' ? json.errors[0].code : null;
-    throw new VezmoApiError(codeFor(res.status, json), message, res.status, reason);
+    const routedPaymentId = typeof json?.errors?.[0]?.routedPaymentId === 'string' ? json.errors[0].routedPaymentId : null;
+    throw new VezmoApiError(codeFor(res.status, json), message, res.status, reason, routedPaymentId);
   }
 
   checkout(token: string, opts: { currency?: string } = {}) {

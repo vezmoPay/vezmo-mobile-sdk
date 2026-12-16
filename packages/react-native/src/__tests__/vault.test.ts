@@ -192,6 +192,25 @@ function setup(config: CheckoutConfig = vaultConfig, kind: 'payment' | 'subscrip
   return { api, encrypter, bank, session, snap: () => session.getSnapshot() };
 }
 
+describe("today's card form when the business moved meanwhile", () => {
+  it('card_engine_changed loads the checkout again: the sheet shows the new card fields', async () => {
+    const legacy = { ...vaultConfig, cardEngine: 'legacy' as const, cardFields: null, publishableKey: 'pk_test_x' };
+    const t = setup(legacy);
+    await t.session.load();
+    const element = { confirm: jest.fn(), resolveConfirmation: jest.fn(), clearSelection: jest.fn() };
+    t.session.attachElement(element);
+    t.api.checkout.mockResolvedValue(vaultConfig);
+    t.api.pay.mockRejectedValue(new VezmoApiError('unknown', 'Reload this page and try again.', 409, 'card_engine_changed'));
+    t.session.setOption({ label: 'Klarna' });
+    t.session.pay();
+    await t.session.onConfirmationToken('ctoken_1');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(element.resolveConfirmation).toHaveBeenCalledWith(null, NOT_COMPLETED);
+    expect(t.snap().config?.cardEngine).toBe('vault');
+    expect(t.snap().phase.name).not.toBe('closed');
+  });
+});
+
 describe('CheckoutSession on the new card fields', () => {
   let t: ReturnType<typeof setup>;
   beforeEach(async () => {
@@ -227,6 +246,24 @@ describe('CheckoutSession on the new card fields', () => {
     const ids = t.api.payVault.mock.calls.map((c: any[]) => c[1].clientRequestId);
     expect(ids[0]).toBe(ids[1]);
     expect(ids[2]).not.toBe(ids[1]);
+    // The retry sends the very same encrypted card (Vezmo knows a press by it); a new press encrypts anew.
+    const cards = t.api.payVault.mock.calls.map((c: any[]) => c[1].card.number);
+    expect(cards[0]).toBe(cards[1]);
+    expect(cards[2]).not.toBe(cards[1]);
+    expect(t.encrypter).toHaveBeenCalledTimes(4);
+  });
+
+  it("this card's payment already open (409 with its id): picked up through …/confirm", async () => {
+    t.api.payVault.mockRejectedValue(
+      new VezmoApiError('unknown', 'Another payment for this is starting. Try again in a moment.', 409, 'payment_in_progress', 'rp_open'),
+    );
+    t.api.confirmVault.mockResolvedValueOnce(bankStep()).mockResolvedValue(PAID);
+    await t.session.payVault(entry());
+    // Never asked again as "in progress": the open payment is the answer.
+    expect(t.api.payVault).toHaveBeenCalledTimes(1);
+    expect(t.api.confirmVault.mock.calls[0]).toEqual(['tok', 'rp_open', false]);
+    expect(t.bank.opened).toHaveLength(1);
+    expect(t.snap().phase).toEqual({ name: 'done', result: { status: 'succeeded', paymentId: 'pay_1', transactionId: 'VT1' } });
   });
 
   it('a card edit makes the next press a new payment', async () => {
@@ -298,6 +335,24 @@ describe('CheckoutSession on the new card fields', () => {
     t.api.confirmVault.mockResolvedValue(bankStep('https://bank.example/3ds?sig=2'));
     await t.session.payVault(entry());
     expect(t.snap().phase).toEqual({ name: 'ready', error: { code: 'unknown', message: BANK_STEP_CLOSED } });
+    // Pay again: the same payment (still open at Vezmo) and its bank page again, never a new payment.
+    t.api.confirmVault.mockResolvedValue(PAID);
+    await t.session.payVault(entry());
+    expect(t.snap().phase.name).toBe('done');
+    const [first, second] = t.api.payVault.mock.calls.map((c: any[]) => c[1]);
+    expect(second.clientRequestId).toBe(first.clientRequestId);
+    expect(second.card).toEqual(first.card);
+    expect(t.bank.opened).toHaveLength(2);
+  });
+
+  it('a decline seen only on the session makes the next press a new payment', async () => {
+    t.api.payVault.mockResolvedValueOnce({ state: 'processing', routedPaymentId: 'rp_1' });
+    t.api.status.mockResolvedValueOnce({ state: 'failed', paymentId: 'pay_1', transactionId: null, livemode: false });
+    await t.session.payVault(entry());
+    expect(t.snap().phase.name).toBe('ready');
+    await t.session.payVault(entry());
+    const ids = t.api.payVault.mock.calls.map((c: any[]) => c[1].clientRequestId);
+    expect(ids[1]).not.toBe(ids[0]);
   });
 
   it("Vezmo deciding while the bank's page is open closes it", async () => {

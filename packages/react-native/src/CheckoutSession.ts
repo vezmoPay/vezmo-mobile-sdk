@@ -170,6 +170,8 @@ export class CheckoutSession {
    * server pays a press once); a new one after a decided answer or a card edit.
    */
   private vaultRequestId: string | null = null;
+  /** That press's card, encrypted once: its retries send the very same (Vezmo knows a press by it). */
+  private vaultCard: VaultCard | null = null;
   /** How long the sheet waits between asks while a bank's page is open, and between tries of a payment in progress. */
   timing = {
     askGapsMs: [1500, 1500, 1500, 1500, 3000, 5000, 8000],
@@ -475,6 +477,10 @@ export class CheckoutSession {
       if (err?.reason === 'local_price_changed') {
         this.lastError = { code: 'unknown', message: PRICE_CHANGED };
         this.refreshOffer();
+      } else if (err?.reason === 'card_engine_changed') {
+        // The business moved to the new card fields since the sheet opened: the checkout again, so the sheet shows them.
+        this.lastError = { code: 'unknown', message: NOT_COMPLETED };
+        this.refreshOffer();
       } else {
         this.lastError = err?.toVezmoError() ?? { code: 'unknown', message: DECLINED.message };
       }
@@ -634,7 +640,13 @@ export class CheckoutSession {
 
   /** The buyer changed the card or who pays: the next press of Pay is a new payment. */
   vaultEdited() {
+    this.vaultDecided();
+  }
+
+  /** The press is decided (or the card changed): the next one is a new payment. */
+  private vaultDecided() {
     this.vaultRequestId = null;
+    this.vaultCard = null;
   }
 
   /**
@@ -650,16 +662,23 @@ export class CheckoutSession {
       paidMethod: { type: 'card', brand: entry.brand === 'other' ? null : entry.brand, last4: entry.last4, wallet: null },
     });
     let card: VaultCard;
-    try {
-      if (!this.encrypter) throw new Error('no encrypter');
-      const number = await this.encrypter(entry.number);
-      const cvc = await this.encrypter(entry.cvc);
-      if (!number.startsWith('ev:') || !cvc.startsWith('ev:')) throw new Error('not encrypted');
-      card = { number, cvc, expMonth: entry.expMonth, expYear: entry.expYear };
-    } catch {
-      return this.vaultReady({ code: 'unknown', message: NOT_COMPLETED });
+    const kept = this.vaultRequestId ? this.vaultCard : null;
+    if (kept) {
+      card = kept;
+    } else {
+      try {
+        if (!this.encrypter) throw new Error('no encrypter');
+        const number = await this.encrypter(entry.number);
+        const cvc = await this.encrypter(entry.cvc);
+        if (!number.startsWith('ev:') || !cvc.startsWith('ev:')) throw new Error('not encrypted');
+        card = { number, cvc, expMonth: entry.expMonth, expYear: entry.expYear };
+      } catch {
+        return this.vaultReady({ code: 'unknown', message: NOT_COMPLETED });
+      }
+      this.vaultRequestId = newRequestId();
     }
     const clientRequestId = (this.vaultRequestId ??= newRequestId());
+    this.vaultCard = card;
     const subscription = this.kind === 'subscription';
     let answer: VaultAnswer;
     try {
@@ -667,22 +686,26 @@ export class CheckoutSession {
         this.api.payVault(this.token, { card, billing: entry.billing, clientRequestId }, subscription),
       );
     } catch (e) {
-      return this.vaultRefused(e);
+      const open = e instanceof VezmoApiError && e.reason === 'payment_in_progress' ? e.routedPaymentId : null;
+      if (!open) return this.vaultRefused(e);
+      // This card's payment of the checkout is open already (its bank step left earlier): carry on with that one.
+      try {
+        answer = await this.retryingInProgress(() => this.confirmVaultAnswer(open));
+      } catch (e2) {
+        return this.vaultRefused(e2);
+      }
     }
     let steps = 0;
     while (answer.state === 'requires_action') {
       const rp = answer.routedPaymentId;
       const step = answer.nextAction;
       if (!rp || !step) break;
-      if (steps >= MAX_BANK_STEPS) {
-        this.vaultRequestId = null;
-        return this.vaultReady({ code: 'declined', message: BANK_STEP_AGAIN });
-      }
+      // The payment stays open at Vezmo: the next press picks it up again (same id, same card).
+      if (steps >= MAX_BANK_STEPS) return this.vaultReady({ code: 'declined', message: BANK_STEP_AGAIN });
       steps++;
       // ponytail: the vault's own 3D Secure has no native SDK and no page of ours to open yet; only today's processor's
       // bank page is taken. Add a web page for `authenticate` when a processor that needs it is routed to.
       if (step.type !== 'bank_step' || !step.url || !this.bankStep) {
-        this.vaultRequestId = null;
         return this.vaultReady({ code: 'unknown', message: NOT_COMPLETED });
       }
       const raced = await this.bankStepRace(this.bankStep, step.url, steps > 1, rp, step);
@@ -699,7 +722,6 @@ export class CheckoutSession {
         return this.vaultRefused(e);
       }
       if (raced.outcome === 'closed' && answer.state === 'requires_action') {
-        this.vaultRequestId = null;
         return this.vaultReady({ code: 'unknown', message: BANK_STEP_CLOSED });
       }
     }
@@ -774,7 +796,7 @@ export class CheckoutSession {
       try {
         return await call();
       } catch (e) {
-        if (!(e instanceof VezmoApiError) || e.reason !== 'payment_in_progress' || tries >= 4) throw e;
+        if (!(e instanceof VezmoApiError) || e.reason !== 'payment_in_progress' || e.routedPaymentId || tries >= 4) throw e;
         await wait(this.timing.retryGapMs);
       }
     }
@@ -782,9 +804,9 @@ export class CheckoutSession {
 
   /** The payment is decided (or still being decided): the result. */
   private async vaultFinish(answer: VaultAnswer): Promise<void> {
-    this.vaultRequestId = null;
     const config = this.snapshot.config;
     if (answer.state === 'succeeded') {
+      this.vaultDecided();
       if (this.kind === 'subscription') {
         const sub = answer.payment ?? {};
         const ref = sub.subscriptionRef ?? config?.subscription?.ref ?? '';
@@ -808,7 +830,11 @@ export class CheckoutSession {
         },
       });
     }
-    if (answer.state === 'processing') return this.vaultSettled();
+    if (answer.state === 'processing') {
+      this.vaultDecided();
+      return this.vaultSettled();
+    }
+    // Not decided (an answer it couldn't read): the next press asks about the same payment.
     this.vaultReady({ code: 'unknown', message: NOT_COMPLETED });
   }
 
@@ -819,8 +845,11 @@ export class CheckoutSession {
       return this.set({ phase: { name: 'done', result: { status: 'processing', paymentId: null, subscription: { ref, status: 'incomplete' } } } });
     }
     const result = await this.settledResult();
-    // A decline seen here was decided after Pay: the buyer may try again.
-    if (result.status === 'failed') return this.vaultReady(result.error);
+    // A decline seen here was decided after Pay: the buyer may try again, with a new payment.
+    if (result.status === 'failed') {
+      this.vaultDecided();
+      return this.vaultReady(result.error);
+    }
     this.set({ phase: { name: 'done', result } });
   }
 
@@ -828,12 +857,12 @@ export class CheckoutSession {
   private async vaultRefused(e: unknown): Promise<void> {
     if (!(e instanceof VezmoApiError)) return this.vaultReady({ code: 'unknown', message: NOT_COMPLETED });
     if (e.reason === 'already_paid') {
-      this.vaultRequestId = null;
+      this.vaultDecided();
       return this.close(e);
     }
     if (e.reason === 'card_engine_changed') {
       // The business's card form changed since the sheet opened: the new one, then the buyer pays again.
-      this.vaultRequestId = null;
+      this.vaultDecided();
       try {
         this.apply(await this.fetchConfig(), false);
       } catch {
@@ -848,12 +877,12 @@ export class CheckoutSession {
     if (outcomeUnknown(e)) {
       const paid = await this.paidAfterNoAnswer();
       if (paid) {
-        this.vaultRequestId = null;
+        this.vaultDecided();
         return this.set({ phase: { name: 'done', result: paid } });
       }
       return this.vaultReady(e.code === 'network' ? e.toVezmoError() : { code: 'unknown', message: NOT_COMPLETED });
     }
-    this.vaultRequestId = null;
+    this.vaultDecided();
     // `card_changed` and other refusals: start Pay again.
     this.vaultReady(e.reason === 'card_changed' ? { code: 'unknown', message: NOT_COMPLETED } : e.toVezmoError());
   }

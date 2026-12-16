@@ -141,7 +141,7 @@ export interface BankStepPort {
 
 /** Where a bank step ends: Vezmo's return page (`…/pay/return`). */
 export function isBankStepReturn(url: string | null | undefined): boolean {
-  const m = /^(https?):\/\/[^/?#]+([^?#]*)/i.exec(url ?? '');
+  const m = /^(https):\/\/[^/?#]+([^?#]*)/i.exec(url ?? '');
   return !!m && (m[2] ?? '').replace(/\/+$/, '').endsWith('/pay/return');
 }
 
@@ -203,10 +203,11 @@ export function billingOf(
   typed: { name: string; email: string; postalCode: string; country: string },
 ): VaultBilling {
   const known = (v?: string | null) => v?.trim() || undefined;
+  // As long as Vezmo takes them.
   const out: VaultBilling = {
-    name: asks.name ? typed.name.trim() : known(config.customerName),
-    email: asks.email ? typed.email.trim() : known(config.customerEmail),
-    postalCode: asks.address ? typed.postalCode.trim() : known(config.customerAddress?.postalCode),
+    name: asks.name ? typed.name.trim().slice(0, 200) : known(config.customerName),
+    email: asks.email ? typed.email.trim().slice(0, 254) : known(config.customerEmail),
+    postalCode: asks.address ? typed.postalCode.trim().slice(0, 20) : known(config.customerAddress?.postalCode),
     country: asks.address ? typed.country : known(config.customerAddress?.country)?.toUpperCase(),
   };
   return Object.fromEntries(Object.entries(out).filter(([, v]) => !!v)) as VaultBilling;

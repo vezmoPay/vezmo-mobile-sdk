@@ -160,7 +160,7 @@ protocol BankStepPort: AnyObject {
 
 /// Where a bank step ends: Vezmo's return page (`…/pay/return`).
 func isBankStepReturn(_ url: URL?) -> Bool {
-  guard let url, let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return false }
+  guard let url, url.scheme?.lowercased() == "https" else { return false }
   let path = url.path.hasSuffix("/") ? String(url.path.dropLast()) : url.path
   return path.hasSuffix("/pay/return")
 }
@@ -237,6 +237,8 @@ final class BankStepController: UIViewController, WKNavigationDelegate, WKUIDele
     urlWatch = nil
     web.stopLoading()
     web.navigationDelegate = nil
+    // Never left waiting: a page that isn't showing (it couldn't be presented, or is already gone) ends at once.
+    guard presentingViewController != nil else { return onEnd(outcome) }
     dismiss(animated: true) { onEnd(outcome) }
   }
 
@@ -358,10 +360,11 @@ final class VaultFormModel: ObservableObject {
       expMonth: e.month,
       expYear: e.year,
       cvc: CardCheck.digits(cvc),
+      // As long as Vezmo takes them.
       billing: VaultBilling(
-        name: askName ? name.trimmed : known.name,
-        email: askEmail ? email.trimmed : known.email,
-        postalCode: askAddress ? postalCode.trimmed : known.postalCode,
+        name: askName ? String(name.trimmed.prefix(200)) : known.name,
+        email: askEmail ? String(email.trimmed.prefix(254)) : known.email,
+        postalCode: askAddress ? String(postalCode.trimmed.prefix(20)) : known.postalCode,
         country: askAddress ? country : known.country
       )
     )

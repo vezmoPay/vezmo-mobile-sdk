@@ -257,8 +257,7 @@ internal class SheetBankStep : BankStepPort {
 /** Where a bank step ends: Vezmo's return page (`…/pay/return`). */
 internal fun isBankStepReturn(url: String?): Boolean {
     val uri = url?.let { runCatching { URI(it) }.getOrNull() } ?: return false
-    val scheme = uri.scheme?.lowercase()
-    return (scheme == "https" || scheme == "http") && (uri.path ?: "").trimEnd('/').endsWith("/pay/return")
+    return uri.scheme?.lowercase() == "https" && (uri.path ?: "").trimEnd('/').endsWith("/pay/return")
 }
 
 /** The bank's page, full screen over the sheet: our bar (what it is, and Close), the page below. */
@@ -422,10 +421,11 @@ internal class VaultFormState(config: CheckoutConfig, region: String? = Locale.g
             expMonth = month,
             expYear = year,
             cvc = CardCheck.digits(cvc),
+            // As long as Vezmo takes them.
             billing = VaultBilling(
-                name = if (askName) name.trim() else known.name,
-                email = if (askEmail) email.trim() else known.email,
-                postalCode = if (askAddress) postalCode.trim() else known.postalCode,
+                name = if (askName) name.trim().take(200) else known.name,
+                email = if (askEmail) email.trim().take(254) else known.email,
+                postalCode = if (askAddress) postalCode.trim().take(20) else known.postalCode,
                 country = if (askAddress) country else known.country,
             ),
         )
