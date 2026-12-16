@@ -92,6 +92,33 @@ final class FakeAPI: CheckoutAPI {
     if let subscriptionConfirmError { throw subscriptionConfirmError }
     return subscriptionConfirmAnswer
   }
+
+  // The new card fields
+  struct VaultPay: Equatable {
+    var token: String
+    var card: VaultCard
+    var billing: VaultBilling
+    var clientRequestId: String
+    var subscription: Bool
+  }
+
+  /// Answered first, one per call; then `vaultPayAnswer`.
+  var vaultPayOnce: [() throws -> VaultAnswer] = []
+  var vaultPayAnswer: () throws -> VaultAnswer = { VaultAnswer(state: "succeeded", routedPaymentId: "rp_1", paymentId: "pay_1", transactionId: "VT1") }
+  var vaultConfirmOnce: [() throws -> VaultAnswer] = []
+  var vaultConfirmAnswer: () throws -> VaultAnswer = { VaultAnswer(state: "succeeded", routedPaymentId: "rp_1", paymentId: "pay_1", transactionId: "VT1") }
+  var vaultPays: [VaultPay] = []
+  var vaultConfirms: [String] = []
+
+  func payVault(token: String, card: VaultCard, billing: VaultBilling, clientRequestId: String, subscription: Bool) async throws -> VaultAnswer {
+    vaultPays.append(VaultPay(token: token, card: card, billing: billing, clientRequestId: clientRequestId, subscription: subscription))
+    return try (vaultPayOnce.isEmpty ? vaultPayAnswer : vaultPayOnce.removeFirst())()
+  }
+
+  func confirmVault(token: String, routedPaymentId: String, subscription: Bool) async throws -> VaultAnswer {
+    vaultConfirms.append(routedPaymentId)
+    return try (vaultConfirmOnce.isEmpty ? vaultConfirmAnswer : vaultConfirmOnce.removeFirst())()
+  }
 }
 
 @MainActor

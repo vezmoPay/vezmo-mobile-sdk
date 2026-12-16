@@ -90,6 +90,11 @@ let bankLoading = "Instant ACH is still loading. Try again in a moment."
 let notCompleted = "Your payment couldn’t be completed. Please try again."
 /// What the receipt calls an Instant ACH payment.
 let instantAchName = "Instant ACH"
+/// The new card fields' bank step (the web checkout's words).
+let bankStepClosed = "You closed your bank’s page. Nothing was charged."
+let bankStepAgain = "Your bank asked to verify this payment again. Nothing was charged; please try again."
+/// At most three bank steps for one payment (as the web checkout).
+let maxBankSteps = 3
 
 /// What the token is: an API checkout session's (a one-time payment) or a subscription checkout's (cards and Apple Pay;
 /// a first payment or a free trial).
@@ -110,6 +115,17 @@ final class CheckoutSession: ObservableObject {
   private let kind: CheckoutKind
   private weak var element: ElementPort?
   private weak var cardFlow: CardFlowPort?
+  /// The new card fields: the bank's page, and the card's encryption.
+  private weak var bankStep: BankStepPort?
+  private let encrypter: CardEncrypter
+  /// One id per press of Pay on the new card fields, kept for that press's retry after an answer that never came (the
+  /// server pays a press once); a new one after a decided answer or a card edit.
+  private var vaultRequestId: String?
+  /// How long the sheet waits between asks while a bank's page is open, and for a payment still being decided.
+  var askGaps: [UInt64] = [1_500, 1_500, 1_500, 1_500, 3_000, 5_000, 8_000].map { $0 * 1_000_000 }
+  var askCap: UInt64 = 10_000_000_000
+  var askFor: TimeInterval = 20 * 60
+  var retryGap: UInt64 = 1_000_000_000
   /// Which engine view started the payment in progress (its confirmation is answered there).
   private var confirmViaCard = false
   private var lastPay: PayResponse?
@@ -125,11 +141,13 @@ final class CheckoutSession: ObservableObject {
   /// The buyer asked to close and Vezmo is being asked whether a UPI or Pix payment went through.
   private var closing = false
 
-  init(api: CheckoutAPI, token: String, returnURL: String?, kind: CheckoutKind = .payment) {
+  init(api: CheckoutAPI, token: String, returnURL: String?, kind: CheckoutKind = .payment,
+       encrypter: CardEncrypter = VaultEncrypter()) {
     self.api = api
     self.token = token
     self.returnURL = returnURL
     self.kind = kind
+    self.encrypter = encrypter
   }
 
   /// The buyer's currency offer no longer holds: fetch the new one; the buyer sees the new amount before paying again.
@@ -153,6 +171,7 @@ final class CheckoutSession: ObservableObject {
 
   func attachElement(_ element: ElementPort?) { self.element = element }
   func attachCardFlow(_ cardFlow: CardFlowPort?) { self.cardFlow = cardFlow }
+  func attachBankStep(_ bankStep: BankStepPort?) { self.bankStep = bankStep }
 
   // MARK: Loading and currency
 
@@ -597,6 +616,255 @@ final class CheckoutSession: ObservableObject {
     }
     // Paid on the device and not yet visible: the webhook will tell the merchant's server.
     return .processing(paymentId: snapshot.config?.paymentId ?? "", subscription: nil)
+  }
+
+
+  // MARK: The new card fields
+
+  /// The buyer changed the card or who pays: the next press of Pay is a new payment.
+  func vaultEdited() { vaultRequestId = nil }
+
+  /// Pay with the new card fields: the card encrypted on the phone, Vezmo prices and pays it, the bank's step(s) in our
+  /// web view with Vezmo asked after each, at most three.
+  func payVault(_ entry: VaultEntry) async {
+    guard snapshot.phase.isReady, let config = snapshot.config, config.vault, let ids = config.cardFields else { return }
+    set {
+      $0.phase = .paying
+      $0.paidWith = "•••• \(entry.last4)"
+      $0.paidMethod = PaidMethod(type: "card", brand: entry.brand?.rawValue, last4: entry.last4, wallet: nil)
+    }
+    let card: VaultCard
+    do {
+      let number = try await encrypter.encrypt(entry.number, ids: ids)
+      let cvc = try await encrypter.encrypt(entry.cvc, ids: ids)
+      card = VaultCard(number: number, cvc: cvc, expMonth: entry.expMonth, expYear: entry.expYear)
+    } catch {
+      engineLog.error("The card couldn’t be encrypted: \(String(describing: error), privacy: .public)")
+      return vaultReady(VezmoError(code: .unknown, message: notCompleted))
+    }
+    let requestId = vaultRequestId ?? UUID().uuidString
+    vaultRequestId = requestId
+    let subscription = kind == .subscription
+    var answer: VaultAnswer
+    do {
+      answer = try await retryingInProgress {
+        try await self.api.payVault(token: self.token, card: card, billing: entry.billing, clientRequestId: requestId, subscription: subscription)
+      }
+    } catch {
+      return await vaultRefused(error)
+    }
+    var steps = 0
+    while answer.state == "requires_action" {
+      guard let rp = answer.routedPaymentId, let step = answer.nextAction else { break }
+      if steps >= maxBankSteps {
+        vaultRequestId = nil
+        return vaultReady(VezmoError(code: .declined, message: bankStepAgain))
+      }
+      steps += 1
+      // ponytail: the vault's own 3D Secure has no native SDK and no page of ours to open yet; only today's processor's
+      // bank page is taken. Add a web page for `authenticate` when a processor that needs it is routed to.
+      guard step.type == "bank_step", let url = step.url.flatMap(URL.init(string:)), let bankStep else {
+        vaultRequestId = nil
+        return vaultReady(VezmoError(code: .unknown, message: notCompleted))
+      }
+      let raced = await bankStepRace(bankStep, url, again: steps > 1, rp: rp, step: step)
+      switch raced {
+      case .answer(let next):
+        answer = next
+        continue
+      case .refusal(let error):
+        return await vaultRefused(error)
+      case .outcome(let outcome):
+        do {
+          answer = try await retryingInProgress { try await self.confirmVaultAnswer(rp) }
+        } catch {
+          // Not about the card (the network, our server): the payment may be taken; Vezmo finishes it either way.
+          if !Self.definite(error) { return await vaultSettled(nil) }
+          return await vaultRefused(error)
+        }
+        if outcome == .closed && answer.state == "requires_action" {
+          vaultRequestId = nil
+          return vaultReady(VezmoError(code: .unknown, message: bankStepClosed))
+        }
+      }
+    }
+    await vaultFinish(answer)
+  }
+
+  private enum Raced {
+    case outcome(BankStepOutcome)
+    case answer(VaultAnswer)
+    case refusal(Error)
+  }
+
+  /// The bank's page and Vezmo, raced: while the page is open Vezmo is asked on a gentle backoff, so a bank page that
+  /// never sends the buyer back still ends. Whichever decides first wins; the page closes either way.
+  private func bankStepRace(_ port: BankStepPort, _ url: URL, again: Bool, rp: String, step: NextAction) async -> Raced {
+    await withTaskGroup(of: Raced?.self) { group in
+      group.addTask { @MainActor in .outcome(await port.openBankStep(url, again: again)) }
+      group.addTask { @MainActor in await self.askWhileOpen(rp: rp, step: step) }
+      var first: Raced?
+      while first == nil, let next = await group.next() { first = next }
+      group.cancelAll()
+      port.closeBankStep()
+      return first ?? .outcome(.closed)
+    }
+  }
+
+  /// Vezmo asked while the bank's page is open; nil: nothing decided (the page's end decides).
+  private func askWhileOpen(rp: String, step: NextAction) async -> Raced? {
+    let until = Date().addingTimeInterval(askFor)
+    var i = 0
+    while Date() < until {
+      try? await Task.sleep(nanoseconds: i < askGaps.count ? askGaps[i] : askCap)
+      i += 1
+      if Task.isCancelled { return nil }
+      do {
+        let a = try await confirmVaultAnswer(rp)
+        if Task.isCancelled { return nil }
+        let still = a.state == "processing" || (a.state == "requires_action" && Self.sameStep(a.nextAction, step))
+        if !still { return .answer(a) }
+      } catch {
+        if Task.isCancelled { return nil }
+        if Self.definite(error) { return .refusal(error) }
+        if !Self.askAgain(error) { return nil }
+      }
+    }
+    return nil
+  }
+
+  /// …/confirm; `already_paid` there is this checkout paid (by this payment).
+  private func confirmVaultAnswer(_ rp: String) async throws -> VaultAnswer {
+    do {
+      return try await api.confirmVault(token: token, routedPaymentId: rp, subscription: kind == .subscription)
+    } catch let error as VezmoAPIError where error.reason == "already_paid" {
+      return VaultAnswer(state: "succeeded", routedPaymentId: rp)
+    }
+  }
+
+  /// A call asked again a few times (a second apart) while Vezmo holds the payment for a moment.
+  private func retryingInProgress<T>(_ call: () async throws -> T) async throws -> T {
+    var tries = 0
+    while true {
+      do {
+        return try await call()
+      } catch let error as VezmoAPIError where error.reason == "payment_in_progress" && tries < 4 {
+        tries += 1
+        try? await Task.sleep(nanoseconds: retryGap)
+      }
+    }
+  }
+
+  /// The same step the page shows (the bank's page may be signed anew on every read: compared without its query).
+  static func sameStep(_ a: NextAction?, _ b: NextAction?) -> Bool {
+    guard let a, let b, a.type == b.type else { return false }
+    if a.type == "authenticate" { return a.authenticationSessionId == b.authenticationSessionId }
+    func page(_ s: String?) -> String? {
+      guard let s, var c = URLComponents(string: s) else { return s }
+      c.query = nil
+      c.fragment = nil
+      return c.string
+    }
+    return page(a.url) == page(b.url)
+  }
+
+  /// Vezmo answered about this payment for good: a decline (400), a request it can't take (422), a conflict that won't
+  /// change (409), never a payment still in progress or already paid.
+  static func definite(_ error: Error) -> Bool {
+    guard let e = error as? VezmoAPIError, let status = e.httpStatus else { return false }
+    return status == 400 || status == 422 || (status == 409 && e.reason != "payment_in_progress" && e.reason != "already_paid")
+  }
+
+  /// Vezmo busy for a moment (the network, a time-out, a limit, a server error, a step under way): ask again later.
+  static func askAgain(_ error: Error) -> Bool {
+    guard let e = error as? VezmoAPIError else { return true }
+    guard let status = e.httpStatus else { return true }
+    return status == 408 || status == 429 || status >= 500 || e.reason == "payment_in_progress"
+  }
+
+  /// …/pay got no answer to trust (none, a time-out, a server error, an answer it couldn't read): the payment may have
+  /// been taken. `not_started` is Vezmo saying it wasn't.
+  static func outcomeUnknown(_ e: VezmoAPIError) -> Bool {
+    if e.reason == "not_started" { return false }
+    guard let status = e.httpStatus else { return true }
+    return status == 408 || status >= 500 || (200..<300).contains(status)
+  }
+
+  /// The payment is decided (or still being decided): the result.
+  private func vaultFinish(_ answer: VaultAnswer) async {
+    switch answer.state {
+    case "succeeded":
+      vaultRequestId = nil
+      let config = snapshot.config
+      if kind == .subscription {
+        let s = answer.subscription
+        let ref = s?.subscriptionRef ?? config?.subscription?.ref ?? ""
+        let sub = subscriptionOf(ref, s?.status ?? "active")
+        let paymentId = answer.paymentId ?? s?.paymentId
+        set { $0.phase = .done(.succeeded(paymentId: paymentId, transactionId: answer.transactionId ?? s?.transactionId, subscription: sub)) }
+      } else {
+        set { $0.phase = .done(.succeeded(paymentId: answer.paymentId ?? config?.paymentId, transactionId: answer.transactionId, subscription: nil)) }
+      }
+    case "processing":
+      vaultRequestId = nil
+      await vaultSettled(answer.routedPaymentId)
+    default:
+      vaultRequestId = nil
+      vaultReady(VezmoError(code: .unknown, message: notCompleted))
+    }
+  }
+
+  /// Paid, money on its way, or not known yet: the session's state for a moment, else `processing` (the webhook says).
+  private func vaultSettled(_ rp: String?) async {
+    if kind == .subscription {
+      let ref = snapshot.config?.subscription?.ref ?? ""
+      set { $0.phase = .done(.processing(paymentId: nil, subscription: SubscriptionResult(ref: ref, status: .incomplete))) }
+      return
+    }
+    let result = await settledResult()
+    // A decline seen here was decided after Pay: the buyer may try again.
+    if case .failed(let error) = result { return vaultReady(error) }
+    set { $0.phase = .done(result) }
+  }
+
+  /// Vezmo refused the press (or never answered it): the sheet says why, in Vezmo's words.
+  private func vaultRefused(_ error: Error) async {
+    guard let e = error as? VezmoAPIError else { return vaultReady(networkError) }
+    switch e.reason {
+    case "already_paid":
+      vaultRequestId = nil
+      return close(e)
+    case "card_engine_changed":
+      // The business's card form changed since the sheet opened: the new one, then the buyer pays again.
+      vaultRequestId = nil
+      if let config = try? await fetchConfig() { apply(config, payLocal: false) }
+      return vaultReady(VezmoError(code: .unknown, message: notCompleted))
+    case "payment_in_progress":
+      // Still being decided: the same press may be sent again (kept id).
+      return vaultReady(e.vezmoError)
+    default:
+      break
+    }
+    if e.code == .expired { return close(e) }
+    // No answer to trust: the payment may have gone through. Vezmo says; else the same press may be sent again.
+    if Self.outcomeUnknown(e) {
+      if let paid = await paidAfterNoAnswer() {
+        vaultRequestId = nil
+        set { $0.phase = .done(paid) }
+        return
+      }
+      return vaultReady(e.code == .network ? networkError : VezmoError(code: .unknown, message: notCompleted))
+    }
+    vaultRequestId = nil
+    // `card_changed` and other refusals: start Pay again.
+    vaultReady(e.reason == "card_changed" ? VezmoError(code: .unknown, message: notCompleted) : e.vezmoError)
+  }
+
+  private func vaultReady(_ error: VezmoError) {
+    set {
+      $0.phase = .ready(error: error)
+      $0.paidMethod = nil
+    }
   }
 
   // MARK: Closing

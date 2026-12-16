@@ -20,7 +20,7 @@ func chargeOf(_ config: CheckoutConfig, payLocal: Bool) -> Charge {
 // MARK: - Subscriptions
 
 /// The subscription checkout as the sheet's config: cards, Apple Pay and Instant ACH (when the business offers it for
-/// this plan), the plan beside the price.
+/// this plan), the plan beside the price; on the new card fields, the card only.
 func configFromSubscription(_ v: SubscriptionView) -> CheckoutConfig {
   CheckoutConfig(
     publishableKey: v.publishableKey ?? "",
@@ -49,7 +49,9 @@ func configFromSubscription(_ v: SubscriptionView) -> CheckoutConfig {
       manageUrl: v.manageUrl,
       consentText: v.consentText
     ),
-    processingCountry: v.processingCountry
+    processingCountry: v.processingCountry,
+    cardEngine: v.cardEngine,
+    cardFields: v.cardFields
   )
 }
 
