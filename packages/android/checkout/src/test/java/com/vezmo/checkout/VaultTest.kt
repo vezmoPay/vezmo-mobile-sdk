@@ -1,5 +1,7 @@
 package com.vezmo.checkout
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import java.util.Calendar
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
@@ -202,6 +204,28 @@ class VaultFormTest {
         assertTrue(form.askAddress)
         assertEquals("US", form.country)
         assertEquals("10001", form.postalCode)
+    }
+
+    /** Types [keys] one at a time where the cursor is, as a keyboard does, through the form's formatting. */
+    private fun typed(keys: String, format: (String) -> String): String {
+        var value = ""
+        var field = TextFieldValue("")
+        for (key in keys) {
+            val shown = cardFieldShown(field, value)
+            val at = shown.selection.end
+            field = TextFieldValue(shown.text.substring(0, at) + key + shown.text.substring(at), TextRange(at + 1))
+            value = format(field.text)
+        }
+        return cardFieldShown(field, value).text
+    }
+
+    @Test
+    fun `typed digits stay in order while the field formats them`() {
+        val form = VaultFormState(vaultConfig())
+        assertEquals("4242 4242 4242 4242", typed("4242424242424242") { form.number(it); form.number })
+        assertEquals("4000 0027 6000 3184", typed("4000002760003184") { form.number(it); form.number })
+        assertEquals("3782 822463 10005", typed("378282246310005") { form.number(it); form.number })
+        assertEquals("12 / 30", typed("1230") { form.expiry(it); form.expiry })
     }
 
     @Test

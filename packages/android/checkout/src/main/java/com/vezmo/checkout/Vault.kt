@@ -571,16 +571,22 @@ internal fun VaultCardForm(state: VaultFormState, busy: Boolean, error: String?,
 @Composable
 private fun inputStyle() = LocalLook.current.let { TextStyle(color = it.p.ink, fontSize = rnSp(16f), fontFamily = it.font, platformStyle = PlatformTextStyle(includeFontPadding = true)) }
 
+/**
+ * What a card input shows: the field as typed, or, when the form formatted it (the spaces, " / "), the formatted text
+ * with the cursor after it, where the next digit is typed. Left where it was, the next digit landed before the inserted
+ * space ("4242424242424242" became "4242 2424 4242 2424", G10 e2e).
+ * ponytail: an edit in the middle that reformats puts the cursor at the end; map it through the digits if that matters.
+ */
+internal fun cardFieldShown(field: TextFieldValue, value: String): TextFieldValue =
+    if (field.text == value) field else TextFieldValue(value, TextRange(value.length))
+
 /** One card input: digits only, formatted as typed (never logged or kept outside the field). */
 @Composable
 private fun CardInput(label: String, placeholder: String, value: String, onChange: (String) -> Unit, enabled: Boolean, modifier: Modifier, tag: String) {
     val p = LocalLook.current.p
-    // The field formats as it is typed (the spaces, " / "): when that changes the text, the cursor goes after it, where
-    // the next digit is typed (left where it was, the next digit landed before the space: "4242 2424…", G10 e2e).
-    // ponytail: an edit in the middle that reformats puts the cursor at the end; map it through the digits if that matters.
     var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     BasicTextField(
-        value = if (field.text == value) field else TextFieldValue(value, TextRange(value.length)),
+        value = cardFieldShown(field, value),
         onValueChange = {
             field = it
             onChange(it.text)
