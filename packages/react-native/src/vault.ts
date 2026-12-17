@@ -147,6 +147,50 @@ export interface VaultPress {
 /** Encrypts one card value for the card vault (the sheet's provider; a fake in tests). */
 export type CardEncrypter = (value: string) => Promise<string>;
 
+/** The dev API's fake card fields' team (while its fakes are open). */
+export const DEV_FIELDS_TEAM = 'team_fake';
+
+/** Vezmo's dev API hosts and the machine's own (an emulator's 10.0.2.2). */
+export const isDevHost = (host: string | null | undefined) => {
+  const h = host?.toLowerCase();
+  return !!h && (['localhost', '127.0.0.1', '10.0.2.2'].includes(h) || h.endsWith('.dev.vezmo.com'));
+};
+
+/** The host of an API base address (React Native's URL can't read one), or null. */
+export const hostOf = (apiBase: string) => /^[a-z][a-z0-9+.-]*:\/\/([^/:?#]+)/i.exec(apiBase)?.[1] ?? null;
+
+/** The shared test cards (API `fakes/test-cards.ts`, as the web's stand-in): number → token. Dev only. */
+const DEV_TEST_CARDS: Record<string, string> = {
+  '4242424242424242': 'visa_ok', '4000000000000002': 'visa_generic', '4000000000009995': 'visa_funds',
+  '4000000000009987': 'visa_lost', '4000000000009979': 'visa_stolen', '4000000000000069': 'visa_expired',
+  '4000000000000127': 'visa_cvc', '4000000000000119': 'visa_processing', '4100000000000019': 'visa_risk',
+  '4000002760003184': 'visa_3ds', '4000008400001629': 'visa_3ds_then_lost', '4000000000003220': 'visa_auth_required',
+  '4000000000000077': 'visa_timeout', '4000000000000085': 'visa_inflight', '4000000000000093': 'visa_late',
+  '4000000000000150': 'visa_late_while_live', '4000000000000101': 'visa_5xx', '4000000000000135': 'relay_proxy_error',
+  '4000000000000168': 'relay_proxy_error_charged', '4000000000000143': 'relay_timeout',
+  '4000000000000176': 'whop_key_mismatch', '4000000000000184': 'whop_non_redirect_action',
+  '4000002500003155': 'whop_3ds_full_page', '4000000000003063': 'sim_3ds_reject', '4000000000000192': 'sim_late_fees',
+  '4000000000000200': 'whop_3ds_not_enrolled', '5555555555554444': 'mc_ok', '378282246310005': 'amex_ok',
+};
+
+/**
+ * The dev stand-in for the card vault, mirroring the web checkout's `fakeCardEngineOn` (vezmo-user
+ * `components/gateways/cardEngine.ts`). While the dev API's fakes are open it hands out the fakes' card fields (`teamId`
+ * "team_fake"), and its fake vault takes only the shared test cards (API `fakes/test-cards.ts`), each as
+ * `ev:test:<token>`; the vault's own SDK can't encrypt for those ids. Only against a dev API host. Anywhere else, and for
+ * any other card number, it refuses, so nothing is sent. Never a card number or security code in the clear.
+ */
+export const devStandIn =
+  (host: string | null): CardEncrypter =>
+  async (value) => {
+    if (!isDevHost(host)) throw new Error('not a dev API');
+    const token = DEV_TEST_CARDS[value];
+    if (token) return `ev:test:${token}`;
+    // A security code (3 or 4 digits): the fakes take any `ev:test:` one, so its digits never leave the phone.
+    if (/^\d{3,4}$/.test(value)) return 'ev:test:cvc';
+    throw new Error('not a test card');
+  };
+
 export type BankStepOutcome = 'done' | 'closed';
 
 /** Opens the bank's page (3D Secure) in the sheet's web view. */

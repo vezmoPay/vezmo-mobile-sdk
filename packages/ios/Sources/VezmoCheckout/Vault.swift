@@ -159,6 +159,44 @@ final class VaultEncrypter: CardEncrypter {
   }
 }
 
+/// The dev stand-in for the card vault, mirroring the web checkout's `fakeCardEngineOn` (vezmo-user
+/// `components/gateways/cardEngine.ts`). While the dev API's fakes are open it hands out the fakes' card fields
+/// (`teamId` "team_fake"), and its fake vault takes only the shared test cards (API `fakes/test-cards.ts`), each as
+/// `ev:test:<token>`; the vault's own SDK can't encrypt for those ids. Only against a dev API host. Anywhere else, and for
+/// any other card number, it refuses, so nothing is sent. Never a card number or security code in the clear.
+struct DevStandIn: CardEncrypter {
+  static let teamId = "team_fake"
+  /// The API host the session talks to.
+  let host: String?
+
+  static func isDevHost(_ host: String?) -> Bool {
+    guard let host = host?.lowercased() else { return false }
+    return ["localhost", "127.0.0.1", "10.0.2.2"].contains(host) || host.hasSuffix(".dev.vezmo.com")
+  }
+
+  func encrypt(_ value: String, ids: CardFieldIds) async throws -> String {
+    guard ids.teamId == Self.teamId, Self.isDevHost(host) else { throw NotEncrypted() }
+    if let token = devTestCards[value] { return "ev:test:\(token)" }
+    // A security code (3 or 4 digits): the fakes take any `ev:test:` one, so its digits never leave the phone.
+    if (3...4).contains(value.count), value.allSatisfy({ ("0"..."9").contains($0) }) { return "ev:test:cvc" }
+    throw NotEncrypted()
+  }
+}
+
+/// The shared test cards (API `fakes/test-cards.ts`, as the web's stand-in): number → token. Dev only.
+private let devTestCards: [String: String] = [
+  "4242424242424242": "visa_ok", "4000000000000002": "visa_generic", "4000000000009995": "visa_funds",
+  "4000000000009987": "visa_lost", "4000000000009979": "visa_stolen", "4000000000000069": "visa_expired",
+  "4000000000000127": "visa_cvc", "4000000000000119": "visa_processing", "4100000000000019": "visa_risk",
+  "4000002760003184": "visa_3ds", "4000008400001629": "visa_3ds_then_lost", "4000000000003220": "visa_auth_required",
+  "4000000000000077": "visa_timeout", "4000000000000085": "visa_inflight", "4000000000000093": "visa_late",
+  "4000000000000150": "visa_late_while_live", "4000000000000101": "visa_5xx", "4000000000000135": "relay_proxy_error",
+  "4000000000000168": "relay_proxy_error_charged", "4000000000000143": "relay_timeout",
+  "4000000000000176": "whop_key_mismatch", "4000000000000184": "whop_non_redirect_action",
+  "4000002500003155": "whop_3ds_full_page", "4000000000003063": "sim_3ds_reject", "4000000000000192": "sim_late_fees",
+  "4000000000000200": "whop_3ds_not_enrolled", "5555555555554444": "mc_ok", "378282246310005": "amex_ok",
+]
+
 // MARK: - The bank's step
 
 enum BankStepOutcome {

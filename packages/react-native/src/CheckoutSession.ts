@@ -31,6 +31,8 @@ import {
   BANK_STEP_AGAIN,
   BANK_STEP_CLOSED,
   definite,
+  DEV_FIELDS_TEAM,
+  devStandIn,
   freesPress,
   MAX_BANK_STEPS,
   newRequestId,
@@ -184,6 +186,8 @@ export class CheckoutSession {
     private readonly returnUrl: string | null,
     /** `subscription`: the token is a subscription checkout's (cards and wallets; a first payment or a free trial). */
     private readonly kind: 'payment' | 'subscription' = 'payment',
+    /** The API host this session talks to: the dev stand-in for the card vault runs against a dev host only. */
+    private readonly apiHost: string | null = null,
   ) {}
 
   private async fetchConfig(): Promise<CheckoutConfig> {
@@ -728,9 +732,12 @@ export class CheckoutSession {
   /** The card from the form, encrypted, as a new press. The plaintext is dropped right after, whatever happens. */
   private async newPress(entry: VaultEntry): Promise<VaultPress | null> {
     try {
-      if (!this.encrypter) throw new Error('no encrypter');
-      const number = await this.encrypter(entry.number);
-      const cvc = await this.encrypter(entry.cvc);
+      // The dev API's fake card fields: the dev stand-in (refused off a dev host), never the vault's SDK.
+      const fake = this.snapshot.config?.cardFields?.teamId === DEV_FIELDS_TEAM;
+      const encrypter = fake ? devStandIn(this.apiHost) : this.encrypter;
+      if (!encrypter) throw new Error('no encrypter');
+      const number = await encrypter(entry.number);
+      const cvc = await encrypter(entry.cvc);
       if (!number.startsWith('ev:') || !cvc.startsWith('ev:')) throw new Error('not encrypted');
       return {
         id: newRequestId(),

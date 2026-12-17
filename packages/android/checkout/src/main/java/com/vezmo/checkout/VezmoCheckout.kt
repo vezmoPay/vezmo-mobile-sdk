@@ -89,8 +89,9 @@ class VezmoCheckout internal constructor(
         val token = (if (subscription) subscriptionToken else clientToken)!!.trim()
         // The settings as they are now, for this session and the sheet that shows it.
         val config = configuration
-        val api = VezmoApi(config.apiBase ?: DEFAULT_API_BASE, sdk = config.sdk ?: DEFAULT_SDK)
-        val session = CheckoutSession(api, token, config.returnUrl, subscription = subscription)
+        val apiBase = config.apiBase ?: DEFAULT_API_BASE
+        val api = VezmoApi(apiBase, sdk = config.sdk ?: DEFAULT_SDK)
+        val session = CheckoutSession(api, token, config.returnUrl, subscription = subscription, apiHost = DevStandIn.hostOf(apiBase))
         session.load()
         val phase = session.state.value.phase
         if (phase is SessionPhase.Closed && phase.result is CheckoutResult.Failed) {

@@ -36,7 +36,9 @@ final class FakeBankStep: BankStepPort {
   }
 }
 
-private let ids = CardFieldIds(teamId: "team_fake", appId: "app_fake_test")
+/// A vault app's ids (the vault's own SDK encrypts for them; here FakeEncrypter). The dev API's fake ones: `fakeIds`.
+private let ids = CardFieldIds(teamId: "team_sandbox", appId: "app_sandbox_test")
+private let fakeIds = CardFieldIds(teamId: "team_fake", appId: "app_fake_test")
 private let now = ISO8601DateFormatter().date(from: "2026-12-16T12:00:00Z")!
 
 private func vaultConfig(name: String? = "Avery Example", email: String? = "avery@example.com", address: CustomerAddress? = CustomerAddress(postalCode: "10001", country: "US")) -> CheckoutConfig {
@@ -157,11 +159,11 @@ final class VaultSessionTests: XCTestCase {
   private var session: CheckoutSession!
   private var snap: SessionSnapshot { session.snapshot }
 
-  private func start(_ config: CheckoutConfig = vaultConfig(), kind: CheckoutKind = .payment) async {
+  private func start(_ config: CheckoutConfig = vaultConfig(), kind: CheckoutKind = .payment, apiHost: String? = nil) async {
     api = FakeAPI(config: config)
     encrypter = FakeEncrypter()
     bank = FakeBankStep()
-    session = CheckoutSession(api: api, token: "tok", returnURL: "acme://vezmo", kind: kind, encrypter: encrypter)
+    session = CheckoutSession(api: api, token: "tok", returnURL: "acme://vezmo", kind: kind, encrypter: encrypter, apiHost: apiHost)
     session.attachBankStep(bank)
     // Vezmo is asked while a bank page is open only when a test wants it.
     session.askGaps = [60_000_000_000]
@@ -425,6 +427,57 @@ final class VaultSessionTests: XCTestCase {
     await session.payVault(makeEntry())
     XCTAssertTrue(api.vaultPays.isEmpty)
     XCTAssertEqual(snap.phase, .ready(error: VezmoError(code: .unknown, message: notCompleted)))
+  }
+
+  // The dev stand-in for the card vault (the web's fakeCardEngineOn): the dev API's fake card fields, on a dev host only.
+  private func devFieldsConfig() -> CheckoutConfig {
+    var c = vaultConfig()
+    c.cardFields = fakeIds
+    return c
+  }
+
+  func testTheDevStandInSendsTheSharedTestCardAsItsTokenOnADevHost() async throws {
+    await start(devFieldsConfig(), apiHost: "api.dev.vezmo.com")
+    await session.payVault(makeEntry())
+    let sent = try XCTUnwrap(api.vaultPays.first)
+    XCTAssertEqual(sent.card, VaultCard(number: "ev:test:visa_ok", cvc: "ev:test:cvc", expMonth: 12, expYear: 2030))
+    XCTAssertEqual(encrypter.calls, 0)
+    XCTAssertEqual(snap.phase, .done(.succeeded(paymentId: "pay_1", transactionId: "VT1", subscription: nil)))
+  }
+
+  func testTheDevStandInRefusesAnyOtherCardAndSendsNothing() async {
+    await start(devFieldsConfig(), apiHost: "api.dev.vezmo.com")
+    await session.payVault(makeEntry("4111111111111111"))
+    XCTAssertTrue(api.vaultPays.isEmpty)
+    XCTAssertEqual(encrypter.calls, 0)
+    XCTAssertEqual(snap.phase, .ready(error: VezmoError(code: .unknown, message: notCompleted)))
+  }
+
+  func testTheDevFieldsOffADevHostAreRefusedAndNothingIsSent() async {
+    for host in ["api.vezmo.com", "dev.vezmo.com.example.com", nil] as [String?] {
+      await start(devFieldsConfig(), apiHost: host)
+      await session.payVault(makeEntry())
+      XCTAssertTrue(api.vaultPays.isEmpty, "\(host ?? "no host")")
+      XCTAssertEqual(encrypter.calls, 0)
+      XCTAssertEqual(snap.phase, .ready(error: VezmoError(code: .unknown, message: notCompleted)))
+    }
+  }
+
+  func testARealVaultAppIsEncryptedByTheVaultsSDKEvenOnADevHost() async throws {
+    await start(apiHost: "api.dev.vezmo.com")
+    await session.payVault(makeEntry())
+    XCTAssertEqual(encrypter.calls, 2)
+    XCTAssertEqual(try XCTUnwrap(api.vaultPays.first).card.number, "ev:test:1")
+  }
+
+  func testDevHostsAreVezmosDevOnesAndTheMachinesOwn() {
+    for host in ["api.dev.vezmo.com", "API.DEV.VEZMO.COM", "localhost", "127.0.0.1", "10.0.2.2"] {
+      XCTAssertTrue(DevStandIn.isDevHost(host), host)
+    }
+    for host in ["api.vezmo.com", "dev.vezmo.com", "api.dev.vezmo.com.example.com", "devvezmo.com", ""] {
+      XCTAssertFalse(DevStandIn.isDevHost(host), host)
+    }
+    XCTAssertFalse(DevStandIn.isDevHost(nil))
   }
 
   func testTheBanksStepEndsOnVezmosReturnPage() {

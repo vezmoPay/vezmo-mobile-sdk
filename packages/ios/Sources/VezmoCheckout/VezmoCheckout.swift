@@ -49,7 +49,8 @@ public final class VezmoCheckout {
     let token = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !token.isEmpty else { return VezmoError(code: .config, message: missing) }
     let api = VezmoAPI(base: configuration.apiBase, sdk: configuration.sdk)
-    let session = CheckoutSession(api: api, token: token, returnURL: configuration.returnURL?.absoluteString, kind: kind)
+    let session = CheckoutSession(api: api, token: token, returnURL: configuration.returnURL?.absoluteString, kind: kind,
+                                  apiHost: configuration.apiBase.host)
     await session.load()
     if case .closed(.failed(let error)) = session.snapshot.phase {
       prepared = nil

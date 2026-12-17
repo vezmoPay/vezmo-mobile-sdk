@@ -51,6 +51,8 @@ kotlin {
 
 dependencies {
     implementation(project(":checkout"))
+    // Only for the release build's encryption check (the library brings the same version and its R8 rules).
+    implementation("com.evervault.sdk:evervault-core:2.5.0")
     implementation(platform("androidx.compose:compose-bom:2025.06.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")

@@ -14,7 +14,9 @@ import {
   cardProblem,
   formatExpiry,
   formatNumber,
+  hostOf,
   isBankStepReturn,
+  isDevHost,
   isEmail,
   luhn,
   VaultEntry,
@@ -42,7 +44,8 @@ const vaultConfig: CheckoutConfig = {
   localOffer: null,
   appReturnUrl: null,
   cardEngine: 'vault',
-  cardFields: { teamId: 'team_fake', appId: 'app_fake_test' },
+  // A vault app's ids (the vault's own SDK encrypts for them; here the test encrypter). The dev API's fake ones: FAKE_IDS.
+  cardFields: { teamId: 'team_sandbox', appId: 'app_sandbox_test' },
   customerAddress: { postalCode: '10001', country: 'US' },
 };
 
@@ -165,7 +168,13 @@ describe('VezmoApi on the new card fields', () => {
   });
 });
 
-function setup(config: CheckoutConfig = vaultConfig, kind: 'payment' | 'subscription' = 'payment') {
+const FAKE_IDS = { teamId: 'team_fake', appId: 'app_fake_test' };
+
+function setup(
+  config: CheckoutConfig = vaultConfig,
+  kind: 'payment' | 'subscription' = 'payment',
+  apiHost: string | null = null,
+) {
   const api = {
     checkout: jest.fn<any>().mockResolvedValue(config),
     subscription: jest.fn<any>(),
@@ -193,7 +202,7 @@ function setup(config: CheckoutConfig = vaultConfig, kind: 'payment' | 'subscrip
       this.pending = null;
     },
   };
-  const session = new CheckoutSession(api as any, 'tok', null, kind);
+  const session = new CheckoutSession(api as any, 'tok', null, kind, apiHost);
   session.attachEncrypter(encrypter);
   session.attachBankStep(bank);
   session.timing = { askGapsMs: [60_000], askCapMs: 60_000, askForMs: 20 * 60_000, retryGapMs: 0 };
@@ -472,7 +481,7 @@ describe('CheckoutSession on the new card fields', () => {
       nextChargeAt: null,
       manageUrl: null,
       cardEngine: 'vault',
-      cardFields: { teamId: 'team_fake', appId: 'app_fake_test' },
+      cardFields: { teamId: 'team_sandbox', appId: 'app_sandbox_test' },
     } as SubscriptionView;
     expect(configFromSubscription(view).cardEngine).toBe('vault');
     const u = setup(vaultConfig, 'subscription');
@@ -485,5 +494,52 @@ describe('CheckoutSession on the new card fields', () => {
       name: 'done',
       result: { status: 'succeeded', paymentId: null, transactionId: null, subscription: { ref: 'SUB-1', status: 'trialing' } },
     });
+  });
+});
+
+describe('the dev stand-in for the card vault (the web’s fakeCardEngineOn)', () => {
+  const devFields = { ...vaultConfig, cardFields: FAKE_IDS };
+
+  it('sends a shared test card as its token on a dev host, never through the vault’s SDK', async () => {
+    const t = setup(devFields, 'payment', 'api.dev.vezmo.com');
+    await t.session.load();
+    await t.session.payVault(entry());
+    expect((t.api.payVault.mock.calls[0] as any[])[1].card).toEqual({ number: 'ev:test:visa_ok', cvc: 'ev:test:cvc', expMonth: 12, expYear: 2030 });
+    expect(t.encrypter).not.toHaveBeenCalled();
+    expect(t.snap().phase).toEqual({ name: 'done', result: { status: 'succeeded', paymentId: 'pay_1', transactionId: 'VT1' } });
+  });
+
+  it('refuses any other card and sends nothing', async () => {
+    const t = setup(devFields, 'payment', 'api.dev.vezmo.com');
+    await t.session.load();
+    await t.session.payVault(new VaultEntry('4111111111111111', 12, 2030, '123', {}));
+    expect(t.api.payVault).not.toHaveBeenCalled();
+    expect(t.encrypter).not.toHaveBeenCalled();
+    expect(t.snap().phase).toEqual({ name: 'ready', error: { code: 'unknown', message: NOT_COMPLETED } });
+  });
+
+  it.each(['api.vezmo.com', 'dev.vezmo.com.example.com', null])('the dev fields on %s are refused, nothing sent', async (host) => {
+    const t = setup(devFields, 'payment', host);
+    await t.session.load();
+    await t.session.payVault(entry());
+    expect(t.api.payVault).not.toHaveBeenCalled();
+    expect(t.encrypter).not.toHaveBeenCalled();
+    expect(t.snap().phase).toEqual({ name: 'ready', error: { code: 'unknown', message: NOT_COMPLETED } });
+  });
+
+  it('a real vault app is encrypted by the vault’s SDK even on a dev host', async () => {
+    const t = setup(vaultConfig, 'payment', 'api.dev.vezmo.com');
+    await t.session.load();
+    await t.session.payVault(entry());
+    expect(t.encrypter).toHaveBeenCalledTimes(2);
+    expect((t.api.payVault.mock.calls[0] as any[])[1].card.number).toBe('ev:test:1');
+  });
+
+  it("dev hosts are Vezmo's dev ones and the machine's own", () => {
+    for (const h of ['api.dev.vezmo.com', 'API.DEV.VEZMO.COM', 'localhost', '127.0.0.1', '10.0.2.2']) expect(isDevHost(h)).toBe(true);
+    for (const h of ['api.vezmo.com', 'dev.vezmo.com', 'api.dev.vezmo.com.example.com', 'devvezmo.com', '', null]) expect(isDevHost(h)).toBe(false);
+    expect(hostOf('https://api.dev.vezmo.com/api/v1')).toBe('api.dev.vezmo.com');
+    expect(hostOf('http://10.0.2.2:3000/api/v1')).toBe('10.0.2.2');
+    expect(hostOf('not a url')).toBeNull();
   });
 });

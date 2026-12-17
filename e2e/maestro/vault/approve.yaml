@@ -1,0 +1,11 @@
+# The bank's step in the sheet's web view: dev's fake bank page (velzovo-api#3506) loads, and the buyer approves.
+# SHOT names the screenshots.
+appId: com.vezmo.example # a shared subflow: it acts on whatever app the calling flow has open
+---
+- extendedWaitUntil:
+    visible: "Test bank: approve"
+    timeout: 60000
+- assertVisible:
+    id: "vezmo-bank-step"
+- takeScreenshot: ${SHOT}-04-bank-page
+- tapOn: "Test bank: approve"

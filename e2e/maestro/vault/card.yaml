@@ -1,0 +1,39 @@
+# Vezmo's new card fields (G10, a business moved to the new card stack): a new sandbox session, the sheet with the
+# card fields themselves (no card row, no other way to pay), then CARD typed in with an expiry and CVC. SHOT names the
+# screenshots. Run with TRACK=vault, while dev's TEST route is live (the coordinator's window).
+appId: com.vezmo.example # a shared subflow: it acts on whatever app the calling flow has open
+---
+- runFlow: ../session.yaml
+- runFlow: ../sheet.yaml
+- extendedWaitUntil:
+    visible:
+      id: "vezmo-card-number"
+    timeout: 30000
+- waitForAnimationToEnd:
+    timeout: 5000
+- takeScreenshot: ${SHOT}-01-card-fields
+- runFlow:
+    file: ../ios/field.yaml
+    env:
+      FIELD: "vezmo-card-number"
+      VALUE: ${CARD}
+      SHOWN: ".*${CARD.slice(-4)}.*"
+- runFlow:
+    file: ../ios/field.yaml
+    env:
+      FIELD: "vezmo-card-expiry"
+      VALUE: "1230"
+      SHOWN: "12 ?/ ?30"
+- tapOn:
+    id: "vezmo-card-cvc"
+- inputText: ${CARD.startsWith('37') ? '1234' : '123'}
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
+# The number pad has no return key: its Done bar closes it (iOS).
+- tapOn:
+    text: "Done"
+    optional: true
+- takeScreenshot: ${SHOT}-02-card-filled

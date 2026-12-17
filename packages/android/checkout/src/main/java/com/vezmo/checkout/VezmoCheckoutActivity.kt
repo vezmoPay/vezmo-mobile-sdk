@@ -58,6 +58,7 @@ internal class VezmoCheckoutActivity : ComponentActivity() {
                 request.token,
                 request.configuration.returnUrl,
                 subscription = request.subscription,
+                apiHost = DevStandIn.hostOf(request.configuration.apiBase ?: DEFAULT_API_BASE),
             ).also { s ->
                 // Maybe paid meanwhile (the process was gone mid-payment): then the result, not "already paid".
                 s.post { s.load(recovering = true) }

@@ -1,0 +1,10 @@
+# Pay on the new card fields, once the sandbox answers its health check (SHOT names the screenshot). Nothing after Pay
+# is ever tried again.
+appId: com.vezmo.example # a shared subflow: it acts on whatever app the calling flow has open
+---
+- runFlow: ../api-ready.yaml
+- tapOn:
+    id: "vezmo-pay"
+- waitForAnimationToEnd:
+    timeout: 10000
+- takeScreenshot: ${SHOT}-03-after-pay

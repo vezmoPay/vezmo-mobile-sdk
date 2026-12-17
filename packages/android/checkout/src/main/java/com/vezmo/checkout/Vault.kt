@@ -222,6 +222,49 @@ internal class VaultEncrypter : CardEncrypter {
     }
 }
 
+/**
+ * The dev stand-in for the card vault, mirroring the web checkout's `fakeCardEngineOn` (vezmo-user
+ * `components/gateways/cardEngine.ts`). While the dev API's fakes are open it hands out the fakes' card fields (`teamId`
+ * "team_fake"), and its fake vault takes only the shared test cards (API `fakes/test-cards.ts`), each as
+ * `ev:test:<token>`; the vault's own SDK can't encrypt for those ids. Only against a dev API host. Anywhere else, and for
+ * any other card number, it refuses, so nothing is sent. Never a card number or security code in the clear.
+ */
+internal class DevStandIn(private val host: String?) : CardEncrypter {
+    override suspend fun encrypt(value: String, ids: CardFieldIds): String {
+        if (ids.teamId != TEAM_ID || !isDevHost(host)) throw NotEncrypted()
+        DEV_TEST_CARDS[value]?.let { return "ev:test:$it" }
+        // A security code (3 or 4 digits): the fakes take any `ev:test:` one, so its digits never leave the phone.
+        if (value.length in 3..4 && value.all { it in '0'..'9' }) return "ev:test:cvc"
+        throw NotEncrypted()
+    }
+
+    companion object {
+        const val TEAM_ID = "team_fake"
+
+        fun isDevHost(host: String?): Boolean {
+            val h = host?.lowercase() ?: return false
+            return h in setOf("localhost", "127.0.0.1", "10.0.2.2") || h.endsWith(".dev.vezmo.com")
+        }
+
+        /** The host of an API base address, or null. */
+        fun hostOf(apiBase: String): String? = runCatching { java.net.URI(apiBase).host }.getOrNull()
+    }
+}
+
+/** The shared test cards (API `fakes/test-cards.ts`, as the web's stand-in): number → token. Dev only. */
+private val DEV_TEST_CARDS = mapOf(
+    "4242424242424242" to "visa_ok", "4000000000000002" to "visa_generic", "4000000000009995" to "visa_funds",
+    "4000000000009987" to "visa_lost", "4000000000009979" to "visa_stolen", "4000000000000069" to "visa_expired",
+    "4000000000000127" to "visa_cvc", "4000000000000119" to "visa_processing", "4100000000000019" to "visa_risk",
+    "4000002760003184" to "visa_3ds", "4000008400001629" to "visa_3ds_then_lost", "4000000000003220" to "visa_auth_required",
+    "4000000000000077" to "visa_timeout", "4000000000000085" to "visa_inflight", "4000000000000093" to "visa_late",
+    "4000000000000150" to "visa_late_while_live", "4000000000000101" to "visa_5xx", "4000000000000135" to "relay_proxy_error",
+    "4000000000000168" to "relay_proxy_error_charged", "4000000000000143" to "relay_timeout",
+    "4000000000000176" to "whop_key_mismatch", "4000000000000184" to "whop_non_redirect_action",
+    "4000002500003155" to "whop_3ds_full_page", "4000000000003063" to "sim_3ds_reject", "4000000000000192" to "sim_late_fees",
+    "4000000000000200" to "whop_3ds_not_enrolled", "5555555555554444" to "mc_ok", "378282246310005" to "amex_ok",
+)
+
 // ── the bank's step ───────────────────────────────────────────────────────────
 
 internal enum class BankStepOutcome {

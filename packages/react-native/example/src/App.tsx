@@ -46,9 +46,13 @@ const launchArguments = launchOf(setting('track'), setting('offerCurrency'));
 const runStatus = (launch: Launch) =>
   `Run: ${launch.track ?? 'connect'}${launch.offerCurrency ? `, ${launch.offerCurrency}` : ''}.`;
 
-// A demo endpoint's address on a business (`mor` or not), with the offer currency the run asked for.
+// A demo endpoint's address on a business (`mor`, `vault`: the one on Vezmo's new card fields, or the default), with the
+// offer currency the run asked for.
 const demoUrl = (base: string, track: string | undefined, launch: Launch) => {
-  const query = [track === 'mor' && 'track=mor', launch.offerCurrency && `offerCurrency=${launch.offerCurrency}`];
+  const query = [
+    (track === 'mor' || track === 'vault') && `track=${track}`,
+    launch.offerCurrency && `offerCurrency=${launch.offerCurrency}`,
+  ];
   const params = query.filter(Boolean).join('&');
   return params ? `${base}${base.includes('?') ? '&' : '?'}${params}` : base;
 };

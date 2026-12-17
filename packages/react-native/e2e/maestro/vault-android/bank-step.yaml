@@ -1,0 +1,5 @@
+# A card the bank checks: its page in the sheet's web view, approved, then the receipt (TRACK=vault).
+appId: com.vezmo.example
+---
+- runFlow: ../android/common/launch.yaml
+- runFlow: ../../../../../e2e/maestro/vault/bank-step.yaml

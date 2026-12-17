@@ -15,6 +15,7 @@ import { CheckoutSheet } from './CheckoutSheet';
 import type { WalletOptions } from './elementConfig';
 import type { VezmoAppearance } from './theme';
 import type { CheckoutResult, VezmoError } from './types';
+import { hostOf } from './vault';
 
 export interface VezmoProviderProps extends WalletOptions {
   children: ReactNode;
@@ -75,6 +76,7 @@ export function VezmoProvider(props: VezmoProviderProps) {
         (clientToken || subscriptionToken)!,
         props.returnUrl ?? null,
         subscriptionToken ? 'subscription' : 'payment',
+        hostOf(props.apiBase ?? DEFAULT_API_BASE),
       );
       await session.load();
       const phase = session.getSnapshot().phase;

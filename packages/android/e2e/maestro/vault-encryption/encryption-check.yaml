@@ -1,0 +1,25 @@
+# The release build (R8) encrypts one test value with the card vault's own SDK for a sandbox vault app (VAULT_TEAM_ID,
+# VAULT_APP_ID: public ids, given at dispatch) and gets a vault ciphertext back. Nothing is sent anywhere: it checks that
+# the vault's encryption (and BouncyCastle) survive the shrinker with the library's consumer rules.
+appId: com.vezmo.example.nativeapp
+---
+- launchApp:
+    clearState: true
+    arguments:
+      vaultTeamId: ${VAULT_TEAM_ID}
+      vaultAppId: ${VAULT_APP_ID}
+- extendedWaitUntil:
+    visible:
+      id: "check-encryption"
+    timeout: 30000
+- tapOn:
+    id: "check-encryption"
+- extendedWaitUntil:
+    visible:
+      id: "status"
+      text: "Encryption check: .*"
+    timeout: 60000
+- takeScreenshot: encryption-check
+- assertVisible:
+    id: "status"
+    text: "Encryption check: ok"

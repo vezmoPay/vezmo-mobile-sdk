@@ -32,9 +32,10 @@ private let offerCurrency = launchArgument("offerCurrency")
 /// the sandbox buttons that name no business use it.
 private let launchTrack = launchArgument("track")?.lowercased()
 
-/// A demo endpoint's address on a business (`mor` or not), with the offer currency the run asked for.
+/// A demo endpoint's address on a business (`mor`, `vault`: the one on Vezmo's new card fields, or the default), with the
+/// offer currency the run asked for.
 private func demoURL(_ string: String, track: String?) -> URL? {
-  let query = [track == "mor" ? "track=mor" : nil, offerCurrency.map { "offerCurrency=\($0)" }].compactMap { $0 }
+  let query = [track == "mor" || track == "vault" ? "track=\(track!)" : nil, offerCurrency.map { "offerCurrency=\($0)" }].compactMap { $0 }
   guard !query.isEmpty else { return URL(string: string) }
   return URL(string: string + (string.contains("?") ? "&" : "?") + query.joined(separator: "&"))
 }
