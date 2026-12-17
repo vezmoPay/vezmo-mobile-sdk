@@ -7,8 +7,12 @@ import { CheckoutSheet } from '../CheckoutSheet';
 /** G10 e2e: on Android the keyboard covered the card fields (the buyer couldn't see what they typed). */
 describe('the sheet and the keyboard', () => {
   // The sheet's loading shimmer runs on timers: faked, so nothing is left running after the test.
-  beforeEach(() => jest.useFakeTimers());
-  afterEach(() => jest.useRealTimers());
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
 
   it.each(['android', 'ios'] as const)('rises above the keyboard on %s', async (os) => {
     const restore = jest.replaceProperty(Platform, 'OS', os);

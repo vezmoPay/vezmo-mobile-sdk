@@ -240,7 +240,7 @@ export function BankStepModal(props: { url: string; again: boolean; p: SheetPale
       statusBarTranslucent
       onRequestClose={() => props.onEnd('closed')}
     >
-      <View style={{ flex: 1, backgroundColor: p.surface, paddingTop: TOP_INSET }}>
+      <View style={{ flex: 1, backgroundColor: p.surface, paddingTop: topInset() }}>
         <View style={[local.bar, { borderBottomColor: p.line }]}>
           <View style={{ flex: 1, gap: 2 }}>
             <Text accessibilityRole="header" style={{ color: p.ink, fontSize: 17, fontWeight: '600' }}>
@@ -280,7 +280,7 @@ export function BankStepModal(props: { url: string; again: boolean; p: SheetPale
 // The bank page's bar starts below the status bar. iOS: a fixed inset, as the sheet's fixed bottom one (ponytail: read
 // the real one if a merchant app needs it to the point). Android: the status bar's own height (G10 e2e: with 0 the
 // clock and icons were drawn over the bar's title and Close).
-const TOP_INSET = Platform.OS === 'ios' ? 54 : (StatusBar.currentHeight ?? 24);
+const topInset = () => (Platform.OS === 'ios' ? 54 : (StatusBar.currentHeight ?? 24));
 
 function deviceRegion(): string | null {
   try {
