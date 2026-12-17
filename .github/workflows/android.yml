@@ -199,9 +199,9 @@ jobs:
             adb shell settings put global hide_error_dialogs 1
             adb logcat -G 16M
             adb install example/build/outputs/apk/release/example-release.apk
+            [ -z "$VAULT_TEAM_ID" ] || ../../.github/scripts/maestro-test.sh vault e2e/out/vault-encryption e2e/maestro/vault-encryption -e "VAULT_TEAM_ID=$VAULT_TEAM_ID" -e "VAULT_APP_ID=$VAULT_APP_ID" || (adb exec-out screencap -p > e2e/out/failure-encryption.png; adb logcat -d > e2e/out/logcat.txt; exit 1)
             ../../.github/scripts/vault-api-check.sh android
             ../../.github/scripts/maestro-test.sh vault e2e/out/vault e2e/maestro/vault || (adb exec-out screencap -p > e2e/out/failure.png; adb logcat -d > e2e/out/logcat.txt; exit 1)
-            [ -z "$VAULT_TEAM_ID" ] || ../../.github/scripts/maestro-test.sh vault e2e/out/vault-encryption e2e/maestro/vault-encryption -e "VAULT_TEAM_ID=$VAULT_TEAM_ID" -e "VAULT_APP_ID=$VAULT_APP_ID" || (adb exec-out screencap -p > e2e/out/failure-encryption.png; adb logcat -d > e2e/out/logcat.txt; exit 1)
             adb logcat -d > e2e/out/logcat.txt
       - name: Keep screenshots
         if: always()

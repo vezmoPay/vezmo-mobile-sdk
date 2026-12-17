@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useState } from 'react';
-import { FlatList, Modal, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { FlatList, Modal, Platform, Pressable, StatusBar, StyleSheet, TextInput, View } from 'react-native';
 import { EvervaultProvider, useEvervault } from '@evervault/react-native';
 import { WebView } from 'react-native-webview';
 import type { CheckoutSession } from './CheckoutSession';
@@ -232,7 +232,14 @@ export function BankStepModal(props: { url: string; again: boolean; p: SheetPale
     return true;
   };
   return (
-    <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={() => props.onEnd('closed')}>
+    <Modal
+      visible
+      animationType="slide"
+      presentationStyle="fullScreen"
+      // Android: always drawn under the status bar (as an edge-to-edge app's is anyway), and padded below it.
+      statusBarTranslucent
+      onRequestClose={() => props.onEnd('closed')}
+    >
       <View style={{ flex: 1, backgroundColor: p.surface, paddingTop: TOP_INSET }}>
         <View style={[local.bar, { borderBottomColor: p.line }]}>
           <View style={{ flex: 1, gap: 2 }}>
@@ -270,8 +277,10 @@ export function BankStepModal(props: { url: string; again: boolean; p: SheetPale
   );
 }
 
-// ponytail: fixed top inset as the sheet's fixed bottom one; read the real one if a merchant app needs it to the point.
-const TOP_INSET = Platform.OS === 'ios' ? 54 : 0;
+// The bank page's bar starts below the status bar. iOS: a fixed inset, as the sheet's fixed bottom one (ponytail: read
+// the real one if a merchant app needs it to the point). Android: the status bar's own height (G10 e2e: with 0 the
+// clock and icons were drawn over the bar's title and Close).
+const TOP_INSET = Platform.OS === 'ios' ? 54 : (StatusBar.currentHeight ?? 24);
 
 function deviceRegion(): string | null {
   try {

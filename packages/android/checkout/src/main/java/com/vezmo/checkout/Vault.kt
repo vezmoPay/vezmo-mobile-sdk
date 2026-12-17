@@ -38,6 +38,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
@@ -46,6 +47,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -318,6 +320,7 @@ internal fun isBankStepReturn(url: String?): Boolean {
 /** The bank's page, full screen over the sheet: our bar (what it is, and Close), the page below. */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
+@OptIn(ExperimentalComposeUiApi::class)
 internal fun BankStepDialog(request: BankStepRequest) {
     val look = LocalLook.current
     val p = look.p
@@ -329,6 +332,8 @@ internal fun BankStepDialog(request: BankStepRequest) {
         Column(
             Modifier
                 .fillMaxSize()
+                // A dialog is its own window: its test tags are ids for UI tests too, as the sheet's are.
+                .semantics { testTagsAsResourceId = true }
                 .background(p.surface)
                 .padding(top = top),
         ) {
