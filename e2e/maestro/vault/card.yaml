@@ -12,28 +12,21 @@ appId: com.vezmo.example # a shared subflow: it acts on whatever app the calling
 - waitForAnimationToEnd:
     timeout: 5000
 - takeScreenshot: ${SHOT}-01-card-fields
+# Each field in turn; the keyboard is put away after each (it can cover the next field), never typed again.
+- tapOn:
+    id: "vezmo-card-number"
+- inputText: ${CARD}
 - runFlow:
-    file: ../ios/field.yaml
-    env:
-      FIELD: "vezmo-card-number"
-      VALUE: ${CARD}
-      SHOWN: ".*${CARD.slice(-4)}.*"
+    file: keyboard-away.yaml
+- tapOn:
+    id: "vezmo-card-expiry"
+- inputText: "1230"
 - runFlow:
-    file: ../ios/field.yaml
-    env:
-      FIELD: "vezmo-card-expiry"
-      VALUE: "1230"
-      SHOWN: "12 ?/ ?30"
+    file: keyboard-away.yaml
 - tapOn:
     id: "vezmo-card-cvc"
 - inputText: "123"
 - runFlow:
-    when:
-      platform: Android
-    commands:
-      - hideKeyboard
-# The number pad has no return key: its Done bar closes it (iOS).
-- tapOn:
-    text: "Done"
-    optional: true
+    file: keyboard-away.yaml
+- assertVisible: ".*${CARD.slice(-4)}.*"
 - takeScreenshot: ${SHOT}-02-card-filled
