@@ -16,7 +16,7 @@ Your server keeps your Vezmo API key. The app only ever receives a session's cli
 ```kotlin
 // build.gradle.kts
 dependencies {
-    implementation("com.vezmo:vezmo-checkout:0.1.0")
+    implementation("com.vezmo:vezmo-checkout:0.2.0")
 }
 ```
 
@@ -183,6 +183,19 @@ classes, rentals, services.
 - The other ways to pay as one list: **Card** (with the card's own logo once typed), **Instant ACH** (a US bank
   account), pay-later methods, Cash App, and UPI or Pix for buyers in India or Brazil.
 - One Pay button, 3D Secure when the bank asks for it, and a receipt: who was paid, with what, and a reference.
+
+### Vezmo's new card fields
+
+When your business is on Vezmo's new card fields, the sheet asks for the card itself: card number, expiry date and
+security code, in the sheet's own look (your colors, corner radius and font). The card number and security code are
+encrypted on the phone before anything is sent, and the SDK never stores them. The sheet asks for the buyer's name,
+email, country or postal code only when your session doesn't have them. When the bank wants to confirm the payment
+(3D Secure), its page opens in the sheet and the buyer comes back to the result. For now these businesses take cards
+only: Apple Pay, Google Pay and the other ways to pay don't show. Nothing changes in your code. The code shrinker rules the card
+encryption needs come with the library.
+
+Versions before 0.2.0 can't take card payments for a business on the new card fields: `prepare` returns
+`VezmoError.Code.NotAvailable`. Update to 0.2.0 before your business moves.
 
 ### Instant ACH
 

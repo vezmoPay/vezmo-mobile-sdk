@@ -18,6 +18,8 @@ android {
     defaultConfig {
         minSdk = 24
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // What an app's code shrinker must keep for the card vault's encryption (its own documented rules).
+        consumerProguardFiles("consumer-rules.pro")
         // Sent as `Vezmo-SDK: android/<version>` so a payment records which SDK took it.
         buildConfigField("String", "SDK_VERSION", "\"$sdkVersion\"")
     }
@@ -55,6 +57,8 @@ dependencies {
     implementation("com.stripe:stripe-android:23.23.0")
     // Instant ACH's bank step, drawn natively (without it the engine falls back to a web page).
     implementation("com.stripe:financial-connections:23.23.0")
+    // The card vault's own SDK: encrypts the new card fields' number and security code on the phone. Pinned exactly.
+    implementation("com.evervault.sdk:evervault-core:2.5.0")
     implementation(platform("androidx.compose:compose-bom:2025.06.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")

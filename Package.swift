@@ -12,6 +12,8 @@ let package = Package(
   dependencies: [
     // The native payment engine, pinned exactly (the same version as the React Native package); bumped on purpose.
     .package(url: "https://github.com/stripe/stripe-ios-spm", exact: "26.14.0"),
+    // The card vault's own SDK: encrypts the new card fields' number and security code on the phone. Pinned exactly.
+    .package(url: "https://github.com/evervault/evervault-ios", exact: "2.1.0"),
   ],
   targets: [
     .target(
@@ -20,6 +22,7 @@ let package = Package(
         .product(name: "StripePaymentSheet", package: "stripe-ios-spm"),
         // Instant ACH's bank step, drawn natively (without it the engine falls back to a web page).
         .product(name: "StripeFinancialConnections", package: "stripe-ios-spm"),
+        .product(name: "EvervaultCore", package: "evervault-ios"),
       ],
       path: "packages/ios/Sources/VezmoCheckout",
       // Apple's privacy manifest: no tracking; what the sheet sends Vezmo to take the payment (see the README).

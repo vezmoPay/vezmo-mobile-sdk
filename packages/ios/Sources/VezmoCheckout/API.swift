@@ -7,12 +7,15 @@ struct VezmoAPIError: Error, Equatable {
   let httpStatus: Int?
   /// The API's own error code when it sent one (e.g. `local_price_changed`).
   let reason: String?
+  /// The new card fields: the payment a refusal is about (`payment_in_progress`: this card's payment already open).
+  let routedPaymentId: String?
 
-  init(_ code: VezmoError.Code, _ message: String, httpStatus: Int? = nil, reason: String? = nil) {
+  init(_ code: VezmoError.Code, _ message: String, httpStatus: Int? = nil, reason: String? = nil, routedPaymentId: String? = nil) {
     self.code = code
     self.message = message
     self.httpStatus = httpStatus
     self.reason = reason
+    self.routedPaymentId = routedPaymentId
   }
 
   var vezmoError: VezmoError { VezmoError(code: code, message: message) }
@@ -30,6 +33,10 @@ protocol CheckoutAPI {
   func subscription(token: String) async throws -> SubscriptionView
   func subscriptionPay(token: String, confirmationToken: String, localOffer: String?, returnURL: String?) async throws -> SubscriptionPayResponse
   func subscriptionConfirm(token: String, intentId: String) async throws -> SubscriptionConfirm
+  /// The new card fields: Vezmo prices and pays the encrypted card (`subscription`: a subscription checkout's token).
+  func payVault(token: String, card: VaultCard, billing: VaultBilling, clientRequestId: String, subscription: Bool) async throws -> VaultAnswer
+  /// The new card fields, after a bank step: how the payment stands now.
+  func confirmVault(token: String, routedPaymentId: String, subscription: Bool) async throws -> VaultAnswer
 }
 
 /// Everything is scoped by the session's client token; no merchant key ever reaches the app.
@@ -123,6 +130,26 @@ struct VezmoAPI: CheckoutAPI {
     try await call("POST", "/subscription-checkout/\(encode(token))/confirm", body: ["paymentIntentId": intentId])
   }
 
+  // MARK: The new card fields
+
+  func payVault(token: String, card: VaultCard, billing: VaultBilling, clientRequestId: String, subscription: Bool) async throws -> VaultAnswer {
+    let body: [String: Any] = [
+      "integration": "ios",
+      "card": card.json,
+      "billing": billing.json,
+      "clientRequestId": clientRequestId,
+    ]
+    return try await call("POST", "\(Self.root(subscription))/\(encode(token))/pay", body: body)
+  }
+
+  func confirmVault(token: String, routedPaymentId: String, subscription: Bool) async throws -> VaultAnswer {
+    var body: [String: Any] = ["routedPaymentId": routedPaymentId]
+    if !subscription { body["integration"] = "ios" }
+    return try await call("POST", "\(Self.root(subscription))/\(encode(token))/confirm", body: body)
+  }
+
+  private static func root(_ subscription: Bool) -> String { subscription ? "/subscription-checkout" : "/secure-payments" }
+
   // MARK: Transport
 
   private struct Ignored: Decodable {}
@@ -163,7 +190,13 @@ struct VezmoAPI: CheckoutAPI {
       ?? (firstError?["message"] as? String).flatMap { $0.isEmpty ? nil : $0 }
       ?? Self.fallbackMessage
     let reason = firstError?["code"] as? String
-    throw VezmoAPIError(Self.code(status: status, reason: reason), message, httpStatus: status, reason: reason)
+    throw VezmoAPIError(
+      Self.code(status: status, reason: reason),
+      message,
+      httpStatus: status,
+      reason: reason,
+      routedPaymentId: firstError?["routedPaymentId"] as? String
+    )
   }
 
   static let fallbackMessage = "Something went wrong. Please try again."
@@ -174,7 +207,8 @@ struct VezmoAPI: CheckoutAPI {
     if reason == "method_unavailable" { return .notAvailable }
     switch status {
     case 410: return .expired
-    case 409: return reason == "local_price_changed" ? .unknown : .alreadyPaid
+    // Paid only when Vezmo says so: any other conflict (a payment in progress, a checkout that changed) is not.
+    case 409: return reason == "already_paid" ? .alreadyPaid : .unknown
     case 400, 402: return .declined
     case 401, 403, 404: return .config
     default: return .unknown

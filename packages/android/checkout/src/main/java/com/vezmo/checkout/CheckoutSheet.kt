@@ -95,8 +95,9 @@ internal fun CheckoutSheet(
     val context = LocalContext.current
 
     // The engine is rebuilt only for new keys, wallets or look, never for a new amount.
-    val settings = remember(config?.publishableKey, config?.connectedAccountId, methods?.googlePay, charge?.currency, p, merchant, snap.elementAttempt) {
-        if (config == null || charge == null || methods == null) {
+    val settings = remember(config?.publishableKey, config?.connectedAccountId, config?.vault, methods?.googlePay, charge?.currency, p, merchant, snap.elementAttempt) {
+        // The new card fields need none of today's card form.
+        if (config == null || charge == null || methods == null || config.vault) {
             null
         } else {
             EngineSettings(
@@ -128,7 +129,7 @@ internal fun CheckoutSheet(
         if (useEngine && settings != null && intent != null) engine.configureBank(context, settings, intent)
     }
     // The engine takes a moment to load: placeholder rows hold its place until it reports in.
-    val elementLoading = useEngine &&
+    val elementLoading = useEngine && settings != null &&
         (engine.cardLoaded != settings || engine.elementLoaded != settings || engine.bankLoaded != settings) &&
         snap.elementError == null
 
@@ -136,6 +137,8 @@ internal fun CheckoutSheet(
     val paying = phase == SessionPhase.Paying
     val finished = phase is SessionPhase.Done || phase is SessionPhase.Closed
     val qrForm = remember { QrFormState(config?.customerName ?: "") }
+    // The new card fields' bank step, drawn over the sheet while the session has one open.
+    val bankStep = (session.bankStep as? SheetBankStep)?.current?.collectAsState()?.value
     // The buyer closes the sheet. A UPI or Pix payment started here may still go through: the session asks Vezmo first
     // (null: it shows the receipt instead of closing).
     val closeScope = rememberCoroutineScope()
@@ -244,6 +247,7 @@ internal fun CheckoutSheet(
                 }
             }
         }
+        bankStep?.let { BankStepDialog(it) }
     }
 }
 
@@ -284,6 +288,8 @@ private fun androidx.compose.foundation.layout.ColumnScope.SheetBody(
         Method.Pix -> QrMethod.Pix
         else -> null
     }
+    // The new card fields' card and who pays (kept while the sheet shows the form).
+    val vaultForm = if (config.vault) remember(config.cardFields) { VaultFormState(config) } else null
     // What went wrong shows under the form or the list, maybe below the fold: bring it into view.
     val scope = rememberCoroutineScope()
     val failed = (phase as? SessionPhase.Ready)?.error
@@ -299,6 +305,11 @@ private fun androidx.compose.foundation.layout.ColumnScope.SheetBody(
         Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 16.dp)) {
             if (phase is SessionPhase.Waiting) {
                 QrWaiting(session, phase.method, phase.qr, amount)
+                return@Column
+            }
+            if (vaultForm != null) {
+                // The new card fields: the card only, typed here.
+                VaultCardForm(vaultForm, busy = paying, error = (phase as? SessionPhase.Ready)?.error?.message)
                 return@Column
             }
             val offer = config.localOffer
@@ -451,6 +462,20 @@ private fun androidx.compose.foundation.layout.ColumnScope.SheetBody(
     ) {
         when {
             phase is SessionPhase.Waiting -> Unit
+            vaultForm != null -> PrimaryButton(
+                label = when {
+                    plan == null -> "Pay $amount"
+                    plan.trial -> "Start free trial"
+                    else -> "Subscribe · $amount"
+                },
+                lock = true,
+                busy = paying,
+                onClick = {
+                    val entry = vaultForm.submit()
+                    if (entry == null) scope.launch { scroll.revealEnd() } else session.post { session.payVault(entry) }
+                },
+                tag = "vezmo-pay",
+            )
             qrMethod != null -> PrimaryButton(
                 label = if (qrMethod == QrMethod.Upi) "Pay $amount with UPI" else "Get Pix code for $amount",
                 lock = true,

@@ -67,7 +67,8 @@ extension VezmoError: LocalizedError {
 
 /// What POST …/checkout returns that the sheet uses (the API checkout session's config).
 struct CheckoutConfig: Decodable, Equatable {
-  var publishableKey: String
+  /// Today's card form only (`cardEngine` "legacy"); none on the new card fields.
+  var publishableKey: String?
   /// Null for a merchant-of-record business: the platform account.
   var connectedAccountId: String?
   var livemode: Bool
@@ -86,13 +87,35 @@ struct CheckoutConfig: Decodable, Equatable {
   /// The country of the account that processes the payment (the business's own on Connect, Vezmo's on merchant of
   /// record): Apple Pay's merchant country. Nil from a server that doesn't say.
   var processingCountry: String? = nil
+  /// Which card form takes this payment: `vault` (Vezmo's new card fields), `legacy` (today's), or nil from a server
+  /// that doesn't say (today's).
+  var cardEngine: String? = nil
+  /// The new card fields' public ids (with `vault`).
+  var cardFields: CardFieldIds? = nil
+  /// The address the business sent with the session: its country and postal code are not asked again.
+  var customerAddress: CustomerAddress? = nil
 
   private enum CodingKeys: String, CodingKey {
     case publishableKey, connectedAccountId, livemode, amountMinor, currency, title, merchantName, enabledMethods
-    case customerName, customerEmail, theme, paymentId, localOffer, processingCountry
+    case customerName, customerEmail, theme, paymentId, localOffer, processingCountry, cardEngine, cardFields
+    case customerAddress
   }
 
   func enabled(_ method: String) -> Bool { (enabledMethods?[method] ?? nil) == true }
+
+  /// The new card fields take this payment (card only).
+  var vault: Bool { cardEngine == "vault" && cardFields != nil }
+}
+
+/// Where the new card fields encrypt the card (public ids, from the checkout).
+struct CardFieldIds: Decodable, Equatable {
+  var teamId: String
+  var appId: String
+}
+
+struct CustomerAddress: Decodable, Equatable {
+  var postalCode: String?
+  var country: String?
 }
 
 /// What the buyer subscribes to (from the subscription checkout).
@@ -148,6 +171,11 @@ struct SubscriptionView: Decodable, Equatable {
   var processingCountry: String? = nil
   /// The business offers Instant ACH for this plan (US dollars).
   var instantAchEnabled: Bool? = nil
+  /// See `CheckoutConfig.cardEngine`.
+  var cardEngine: String? = nil
+  var cardFields: CardFieldIds? = nil
+  /// A payment of this checkout is under way at Vezmo (the new card fields).
+  var paymentPending: Bool? = nil
 }
 
 /// POST /subscription-checkout/:token/pay: the subscription twin of `PayResponse`.
@@ -211,6 +239,86 @@ struct SessionStatus: Decodable, Equatable {
   var state: String
   var paymentId: String
   var transactionId: String?
+}
+
+// MARK: - The new card fields
+
+/// The card as the new card fields send it: number and security code encrypted on the phone, never in the clear.
+struct VaultCard: Equatable {
+  var number: String
+  var cvc: String
+  var expMonth: Int
+  var expYear: Int
+
+  var json: [String: Any] { ["number": number, "cvc": cvc, "expMonth": expMonth, "expYear": expYear] }
+}
+
+/// Who pays. A field left empty is the session's own (the server fills it in).
+struct VaultBilling: Equatable {
+  var name: String?
+  var email: String?
+  var postalCode: String?
+  var country: String?
+
+  var json: [String: Any] {
+    var out: [String: Any] = [:]
+    for (key, value) in [("name", name), ("email", email), ("postalCode", postalCode), ("country", country)] {
+      if let value, !value.isEmpty { out[key] = value }
+    }
+    return out
+  }
+}
+
+/// What the bank asks before the payment is decided.
+struct NextAction: Decodable, Equatable {
+  /// `bank_step` (the bank's page) or `authenticate` (a 3D Secure session).
+  var type: String
+  var url: String?
+  var authenticationSessionId: String?
+}
+
+/// …/pay and …/confirm on the new card fields: `succeeded`, `processing` or `requires_action`.
+struct VaultAnswer: Decodable, Equatable {
+  struct Subscription: Decodable, Equatable {
+    var status: String?
+    var subscriptionRef: String?
+    var paymentId: String?
+    var transactionId: String?
+  }
+
+  var state: String
+  var routedPaymentId: String?
+  var paymentId: String?
+  var transactionId: String?
+  var nextAction: NextAction?
+  /// A subscription checkout's answer once it succeeded: how the subscription stands.
+  var subscription: Subscription?
+
+  private enum CodingKeys: String, CodingKey {
+    case state, routedPaymentId, paymentId, transactionId, nextAction
+    case subscription = "payment"
+  }
+
+  init(state: String, routedPaymentId: String? = nil, paymentId: String? = nil, transactionId: String? = nil,
+       nextAction: NextAction? = nil, subscription: Subscription? = nil) {
+    self.state = state
+    self.routedPaymentId = routedPaymentId
+    self.paymentId = paymentId
+    self.transactionId = transactionId
+    self.nextAction = nextAction
+    self.subscription = subscription
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    state = try c.decode(String.self, forKey: .state)
+    routedPaymentId = try c.decodeIfPresent(String.self, forKey: .routedPaymentId)
+    paymentId = try c.decodeIfPresent(String.self, forKey: .paymentId)
+    transactionId = try c.decodeIfPresent(String.self, forKey: .transactionId)
+    nextAction = try c.decodeIfPresent(NextAction.self, forKey: .nextAction)
+    // The API checkout's `payment` is its receipt (another shape): only a subscription's is read.
+    subscription = try? c.decodeIfPresent(Subscription.self, forKey: .subscription)
+  }
 }
 
 /// The session's intent, made or reused (UPI and Pix start from it).

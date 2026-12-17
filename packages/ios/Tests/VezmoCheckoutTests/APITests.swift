@@ -107,8 +107,19 @@ final class APITests: XCTestCase {
       try await self.makeAPI().subscriptionPay(token: "t", confirmationToken: "c", localOffer: nil, returnURL: nil)
     }
 
-    StubProtocol.answer = { _ in (409, ["message": "This checkout was already paid."]) }
+    StubProtocol.answer = { _ in (409, ["errors": [["code": "already_paid", "message": "This payment has already been made."]]] as [String: Any]) }
     await assertThrows(code: .alreadyPaid) { try await self.makeAPI().status(token: "t") }
+
+    // A conflict is "already paid" only when Vezmo says so: never a payment in progress, a changed checkout or no code.
+    let conflicts: [[String: Any]] = [
+      ["errors": [["code": "payment_in_progress", "message": "This payment is already being processed. Please wait a moment."]]],
+      ["errors": [["code": "card_engine_changed", "message": "Reload this page and try again."]]],
+      ["message": "This payment is already being processed."],
+    ]
+    for answer in conflicts {
+      StubProtocol.answer = { _ in (409, answer) }
+      await assertThrows(code: .unknown) { try await self.makeAPI().status(token: "t") }
+    }
 
     StubProtocol.answer = { _ in throw URLError(.notConnectedToInternet) }
     await assertThrows(code: .network) { try await self.makeAPI().status(token: "t") }
@@ -139,6 +150,62 @@ final class APITests: XCTestCase {
       "returnUrl": "https://api.test/v1/secure-payments/tok",
       "billing": ["name": "Asha Rao", "line1": "12 MG Road", "country": "IN"],
     ] as NSDictionary)
+  }
+
+  // MARK: The new card fields
+
+  func testTheSDKHeaderSaysThisBuildDrawsTheNewCardFields() async throws {
+    XCTAssertEqual(VezmoCheckout.version, "0.2.0")
+    StubProtocol.answer = { _ in (200, ["data": ["state": "processing", "routedPaymentId": "rp_1"]]) }
+    _ = try await makeAPI().confirmVault(token: "t", routedPaymentId: "rp_1", subscription: false)
+    XCTAssertEqual(StubProtocol.requests.first?.request.value(forHTTPHeaderField: "Vezmo-SDK"), "ios/0.2.0")
+    XCTAssertEqual(StubProtocol.requests.first?.body as NSDictionary?, ["routedPaymentId": "rp_1", "integration": "ios"] as NSDictionary)
+  }
+
+  func testPaysTheEncryptedCardWithWhoPaysAndThePressId() async throws {
+    StubProtocol.answer = { _ in (201, ["success": true, "data": [
+      "state": "requires_action", "routedPaymentId": "rp_1",
+      "nextAction": ["type": "bank_step", "url": "https://bank.example/3ds?x=1", "inline": true, "frameMaxWidth": NSNull()] as [String: Any],
+    ] as [String: Any]]) }
+    let card = VaultCard(number: "ev:test:num", cvc: "ev:test:cvc", expMonth: 12, expYear: 2030)
+    let billing = VaultBilling(name: "Avery Example", email: nil, postalCode: "10001", country: "US")
+    let a = try await makeAPI().payVault(token: "tok", card: card, billing: billing, clientRequestId: "5e0b8c1e-0000-4000-8000-000000000001", subscription: false)
+    XCTAssertEqual(a.state, "requires_action")
+    XCTAssertEqual(a.nextAction, NextAction(type: "bank_step", url: "https://bank.example/3ds?x=1", authenticationSessionId: nil))
+    let sent = try XCTUnwrap(StubProtocol.requests.first)
+    XCTAssertEqual(sent.request.url?.absoluteString, "https://api.test/v1/secure-payments/tok/pay")
+    XCTAssertEqual(sent.body as NSDictionary?, [
+      "integration": "ios",
+      "card": ["number": "ev:test:num", "cvc": "ev:test:cvc", "expMonth": 12, "expYear": 2030] as [String: Any],
+      "billing": ["name": "Avery Example", "postalCode": "10001", "country": "US"],
+      "clientRequestId": "5e0b8c1e-0000-4000-8000-000000000001",
+    ] as NSDictionary)
+  }
+
+  func testASubscriptionPaysAndConfirmsOnItsOwnRoutes() async throws {
+    StubProtocol.answer = { _ in (201, ["data": [
+      "state": "succeeded", "routedPaymentId": "rp_2", "paymentId": NSNull(), "transactionId": NSNull(),
+      "payment": ["status": "trialing", "subscriptionRef": "SUB-1"],
+    ] as [String: Any]]) }
+    let card = VaultCard(number: "ev:test:n", cvc: "ev:test:c", expMonth: 1, expYear: 2031)
+    let a = try await makeAPI().payVault(token: "s", card: card, billing: VaultBilling(), clientRequestId: "id", subscription: true)
+    XCTAssertEqual(a.subscription?.status, "trialing")
+    XCTAssertEqual(a.subscription?.subscriptionRef, "SUB-1")
+    XCTAssertEqual(StubProtocol.requests.last?.request.url?.absoluteString, "https://api.test/v1/subscription-checkout/s/pay")
+    _ = try await makeAPI().confirmVault(token: "s", routedPaymentId: "rp_2", subscription: true)
+    XCTAssertEqual(StubProtocol.requests.last?.request.url?.absoluteString, "https://api.test/v1/subscription-checkout/s/confirm")
+    XCTAssertEqual(StubProtocol.requests.last?.body as NSDictionary?, ["routedPaymentId": "rp_2"] as NSDictionary)
+  }
+
+  func testReadsTheNewCardFieldsFromTheCheckout() throws {
+    let vault = #"{"publishableKey":null,"livemode":false,"amountMinor":1500,"currency":"USD","paymentId":"p","cardEngine":"vault","cardFields":{"teamId":"team_fake","appId":"app_fake_test"},"wallets":[],"customerAddress":{"line1":null,"postalCode":"10001","country":"US"}}"#
+    let config = try JSONDecoder().decode(CheckoutConfig.self, from: Data(vault.utf8))
+    XCTAssertTrue(config.vault)
+    XCTAssertNil(config.publishableKey)
+    XCTAssertEqual(config.cardFields, CardFieldIds(teamId: "team_fake", appId: "app_fake_test"))
+    XCTAssertEqual(config.customerAddress, CustomerAddress(postalCode: "10001", country: "US"))
+    let legacy = #"{"publishableKey":"pk","livemode":false,"amountMinor":1,"currency":"USD","paymentId":"p","cardEngine":"legacy"}"#
+    XCTAssertFalse(try JSONDecoder().decode(CheckoutConfig.self, from: Data(legacy.utf8)).vault)
   }
 
   @discardableResult

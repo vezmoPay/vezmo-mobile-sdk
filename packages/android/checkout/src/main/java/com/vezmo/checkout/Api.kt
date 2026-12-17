@@ -25,6 +25,8 @@ internal class VezmoApiError(
     val httpStatus: Int?,
     /** The API's own error code when it sent one (e.g. `local_price_changed`). */
     val reason: String? = null,
+    /** The new card fields: the payment a refusal is about (`payment_in_progress`: this card's payment already open). */
+    val routedPaymentId: String? = null,
 ) : Exception(message) {
     fun toVezmoError() = VezmoError(code, message)
 }
@@ -54,6 +56,15 @@ internal interface CheckoutApi {
 
     /** Records a subscription start finished on the device (after 3D Secure). */
     suspend fun subscriptionConfirm(token: String, intentId: String): CheckoutResult
+
+    // ── the new card fields (`subscription`: a subscription checkout's token) ──
+    /** Vezmo prices and pays the encrypted card. */
+    suspend fun payVault(token: String, card: VaultCard, billing: VaultBilling, clientRequestId: String, subscription: Boolean): VaultAnswer =
+        error("not on the new card fields")
+
+    /** After a bank step: how the payment stands now. */
+    suspend fun confirmVault(token: String, routedPaymentId: String, subscription: Boolean): VaultAnswer =
+        error("not on the new card fields")
 }
 
 /**
@@ -98,7 +109,7 @@ internal class VezmoApi(
         val message = json?.str("message")?.ifEmpty { null }
             ?: first?.str("message")?.ifEmpty { null }
             ?: "Something went wrong. Please try again."
-        throw VezmoApiError(codeFor(res.status, first?.str("code")), message, res.status, first?.str("code"))
+        throw VezmoApiError(codeFor(res.status, first?.str("code")), message, res.status, first?.str("code"), first?.str("routedPaymentId"))
     }
 
     override suspend fun checkout(token: String, currency: String?): CheckoutConfig {
@@ -168,8 +179,25 @@ internal class VezmoApi(
         return resultFromSubscriptionConfirm(j.str("status") ?: "", j.str("subscriptionRef") ?: "", j.str("paymentId"), j.str("transactionId"))
     }
 
+    override suspend fun payVault(token: String, card: VaultCard, billing: VaultBilling, clientRequestId: String, subscription: Boolean): VaultAnswer {
+        val body = JSONObject()
+            .put("integration", INTEGRATION)
+            .put("card", card.toJson())
+            .put("billing", billing.toJson())
+            .put("clientRequestId", clientRequestId)
+        return VaultAnswer.from(call("POST", "${root(subscription)}/${enc(token)}/pay", body))
+    }
+
+    override suspend fun confirmVault(token: String, routedPaymentId: String, subscription: Boolean): VaultAnswer {
+        val body = JSONObject().put("routedPaymentId", routedPaymentId)
+        if (!subscription) body.put("integration", INTEGRATION)
+        return VaultAnswer.from(call("POST", "${root(subscription)}/${enc(token)}/confirm", body))
+    }
+
     companion object {
         const val INTEGRATION = "android"
+
+        private fun root(subscription: Boolean) = if (subscription) "/subscription-checkout" else "/secure-payments"
 
         // encodeURIComponent: spaces as %20, not +.
         private fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
@@ -180,7 +208,8 @@ internal class VezmoApi(
                 errorCode == "return_url_not_registered" -> VezmoError.Code.Config
                 errorCode == "method_unavailable" -> VezmoError.Code.NotAvailable
                 status == 410 -> VezmoError.Code.Expired
-                status == 409 -> if (errorCode == "local_price_changed") VezmoError.Code.Unknown else VezmoError.Code.AlreadyPaid
+                // Paid only when Vezmo says so: any other conflict (a payment in progress, a checkout that changed) is not.
+                status == 409 -> if (errorCode == "already_paid") VezmoError.Code.AlreadyPaid else VezmoError.Code.Unknown
                 status == 400 || status == 402 -> VezmoError.Code.Declined
                 status == 401 || status == 403 || status == 404 -> VezmoError.Code.Config
                 else -> VezmoError.Code.Unknown
@@ -249,6 +278,7 @@ internal data class LocalOffer(
 
 /** What the checkout call returns that the sheet uses. */
 internal data class CheckoutConfig(
+    /** Today's card form only (`cardEngine` legacy); empty on the new card fields. */
     val publishableKey: String,
     /** Null for a merchant-of-record business: the platform account. */
     val connectedAccountId: String?,
@@ -270,7 +300,18 @@ internal data class CheckoutConfig(
      * record): Google Pay's merchant country. Null from a server that doesn't say.
      */
     val processingCountry: String? = null,
+    /** Which card form takes this payment: `vault` (Vezmo's new card fields), `legacy` (today's), or null (today's). */
+    val cardEngine: String? = null,
+    /** The new card fields' public ids (with `vault`). */
+    val cardFields: CardFieldIds? = null,
+    /** The address the business sent with the session: its country and postal code are not asked again. */
+    val customerAddress: CustomerAddress? = null,
+    /** A subscription checkout: a payment of it is under way at Vezmo (the new card fields). */
+    val paymentPending: Boolean = false,
 ) {
+    /** The new card fields take this payment (card only). */
+    val vault get() = cardEngine == "vault" && cardFields != null
+
     companion object {
         /**
          * A subscription checkout as the sheet's config: cards, Google Pay and Instant ACH (when the business offers it
@@ -307,6 +348,9 @@ internal data class CheckoutConfig(
                     consentText = v.str("consentText") ?: "",
                 ),
                 processingCountry = v.str("processingCountry"),
+                cardEngine = v.str("cardEngine"),
+                cardFields = v.optJSONObject("cardFields")?.let(CardFieldIds::from),
+                paymentPending = v.optBoolean("paymentPending"),
             )
         }
 
@@ -327,6 +371,74 @@ internal data class CheckoutConfig(
                 paymentId = j.str("paymentId") ?: "",
                 localOffer = j.optJSONObject("localOffer")?.let(LocalOffer::from),
                 processingCountry = j.str("processingCountry"),
+                cardEngine = j.str("cardEngine"),
+                cardFields = j.optJSONObject("cardFields")?.let(CardFieldIds::from),
+                customerAddress = j.optJSONObject("customerAddress")?.let { CustomerAddress(it.str("postalCode"), it.str("country")) },
+            )
+        }
+    }
+}
+
+/** Where the new card fields encrypt the card (public ids, from the checkout). */
+internal data class CardFieldIds(val teamId: String, val appId: String) {
+    companion object {
+        fun from(j: JSONObject): CardFieldIds? {
+            val team = j.str("teamId") ?: return null
+            val app = j.str("appId") ?: return null
+            return CardFieldIds(team, app)
+        }
+    }
+}
+
+internal data class CustomerAddress(val postalCode: String?, val country: String?)
+
+/** The card as the new card fields send it: number and security code encrypted on the phone, never in the clear. */
+internal data class VaultCard(val number: String, val cvc: String, val expMonth: Int, val expYear: Int) {
+    fun toJson(): JSONObject = JSONObject().put("number", number).put("cvc", cvc).put("expMonth", expMonth).put("expYear", expYear)
+}
+
+/** Who pays. A field left out is the session's own (the server fills it in). */
+internal data class VaultBilling(
+    val name: String? = null,
+    val email: String? = null,
+    val postalCode: String? = null,
+    val country: String? = null,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        name?.ifEmpty { null }?.let { put("name", it) }
+        email?.ifEmpty { null }?.let { put("email", it) }
+        postalCode?.ifEmpty { null }?.let { put("postalCode", it) }
+        country?.ifEmpty { null }?.let { put("country", it) }
+    }
+}
+
+/** What the bank asks before the payment is decided: `bank_step` (the bank's page) or `authenticate` (3D Secure). */
+internal data class NextAction(val type: String, val url: String? = null, val authenticationSessionId: String? = null)
+
+/** …/pay and …/confirm on the new card fields: succeeded, processing or requires_action. */
+internal data class VaultAnswer(
+    val state: String,
+    val routedPaymentId: String? = null,
+    val paymentId: String? = null,
+    val transactionId: String? = null,
+    val nextAction: NextAction? = null,
+    /** A subscription checkout's answer once it succeeded: its status and reference. */
+    val subscriptionStatus: String? = null,
+    val subscriptionRef: String? = null,
+) {
+    companion object {
+        fun from(j: JSONObject): VaultAnswer {
+            val next = j.optJSONObject("nextAction")
+            // The API checkout's `payment` is its receipt (another shape): only a subscription's is read.
+            val sub = j.optJSONObject("payment")
+            return VaultAnswer(
+                state = j.str("state") ?: "",
+                routedPaymentId = j.str("routedPaymentId"),
+                paymentId = j.str("paymentId") ?: sub?.str("paymentId"),
+                transactionId = j.str("transactionId") ?: sub?.str("transactionId"),
+                nextAction = next?.let { NextAction(it.str("type") ?: "", it.str("url"), it.str("authenticationSessionId")) },
+                subscriptionStatus = sub?.str("status"),
+                subscriptionRef = sub?.str("subscriptionRef"),
             )
         }
     }

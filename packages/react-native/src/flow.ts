@@ -1,4 +1,5 @@
 import type {
+  CardFieldIds,
   CheckoutConfig,
   CheckoutResult,
   MethodKey,
@@ -83,7 +84,14 @@ export function configFromSubscription(v: SubscriptionView): CheckoutConfig {
       consentText: v.consentText,
     },
     processingCountry: v.processingCountry ?? null,
+    cardEngine: v.cardEngine ?? null,
+    cardFields: v.cardFields ?? null,
   };
+}
+
+/** The new card fields take this payment (card only). */
+export function isVault(config: CheckoutConfig | null | undefined): config is CheckoutConfig & { cardFields: CardFieldIds } {
+  return config?.cardEngine === 'vault' && !!config.cardFields;
 }
 
 /**

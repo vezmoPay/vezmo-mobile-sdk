@@ -6,6 +6,7 @@ import {
   EXPIRED,
   intentIdOf,
   isPaid,
+  isVault,
   payFromSubscription,
   resultFromPay,
   resultFromStatus,
@@ -14,7 +15,37 @@ import {
   type Charge,
   type SheetMethods,
 } from './flow';
-import type { CheckoutConfig, CheckoutResult, PaidMethod, PayResponse, QrBilling, QrPayment, VezmoError } from './types';
+import type {
+  CheckoutConfig,
+  CheckoutResult,
+  NextAction,
+  PaidMethod,
+  PayResponse,
+  QrBilling,
+  QrPayment,
+  VaultAnswer,
+  VezmoError,
+} from './types';
+import {
+  askAgain,
+  BANK_STEP_AGAIN,
+  BANK_STEP_CLOSED,
+  definite,
+  freesPress,
+  MAX_BANK_STEPS,
+  newRequestId,
+  outcomeUnknown,
+  sameStep,
+  type BankStepOutcome,
+  type BankStepPort,
+  type CardEncrypter,
+  type VaultEntry,
+  type VaultPress,
+} from './vault';
+
+const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** The asking while a bank's page is open stops (and wakes from its pause). */
+type Stop = { stopped: boolean; wake?: () => void };
 
 /** What the element can be asked to do (the native view's commands). */
 export interface ElementPort {
@@ -89,6 +120,8 @@ export type PayMethod = 'card' | 'element' | 'upi' | 'pix' | 'instantAch';
 export const INSTANT_ACH = 'Instant ACH';
 
 const PRICE_CHANGED = 'The price in your currency just changed. Check the new amount and pay again.';
+/** Vezmo's words for an app that needs an update to take card payments (the API's own, reused). */
+const UPDATE_APP = 'This app needs an update to take card payments. Update the app, or pay another way.';
 /** The engine failed before Vezmo was asked to take the payment: never its own words (white label; they differ by platform). */
 const NOT_COMPLETED = 'Your payment couldn’t be completed. Please try again.';
 
@@ -132,6 +165,18 @@ export class CheckoutSession {
   private recovered: CheckoutResult | null = null;
   /** The buyer asked to close and Vezmo is being asked whether a UPI or Pix payment went through. */
   private closing = false;
+  /** The new card fields: the card's encryption (the sheet's vault provider), and the bank's page. */
+  private encrypter: CardEncrypter | null = null;
+  private bankStep: BankStepPort | null = null;
+  /** The press of Pay on the new card fields that Vezmo hasn't decided yet (see VaultPress). */
+  private vaultPress: VaultPress | null = null;
+  /** How long the sheet waits between asks while a bank's page is open, and between tries of a payment in progress. */
+  timing = {
+    askGapsMs: [1500, 1500, 1500, 1500, 3000, 5000, 8000],
+    askCapMs: 10_000,
+    askForMs: 20 * 60_000,
+    retryGapMs: 1000,
+  };
 
   constructor(
     private readonly api: VezmoApi,
@@ -430,6 +475,10 @@ export class CheckoutSession {
       if (err?.reason === 'local_price_changed') {
         this.lastError = { code: 'unknown', message: PRICE_CHANGED };
         this.refreshOffer();
+      } else if (err?.reason === 'card_engine_changed') {
+        // The business moved to the new card fields since the sheet opened: the checkout again, so the sheet shows them.
+        this.lastError = { code: 'unknown', message: NOT_COMPLETED };
+        this.refreshOffer();
       } else {
         this.lastError = err?.toVezmoError() ?? { code: 'unknown', message: DECLINED.message };
       }
@@ -544,7 +593,12 @@ export class CheckoutSession {
       if (attempt > 0) await new Promise((r) => setTimeout(r, 1500));
       try {
         if (this.kind === 'subscription') {
-          await this.api.subscription(this.token);
+          const view = await this.api.subscription(this.token);
+          // The new card fields: a payment under way (Vezmo says so) has started; the webhook says how it ends.
+          if (isVault(this.snapshot.config) && view?.paymentPending) {
+            const ref = this.snapshot.config?.subscription?.ref ?? '';
+            return { status: 'processing', paymentId: null, subscription: { ref, status: 'incomplete' } };
+          }
           return null; // still open: not started
         }
         const result = resultFromStatus(await this.api.status(this.token));
@@ -578,12 +632,332 @@ export class CheckoutSession {
   }
 
   // ── closing ────────────────────────────────────────────────────────────
+  // ── the new card fields ────────────────────────────────────────────────
+  attachEncrypter(encrypter: CardEncrypter | null) {
+    this.encrypter = encrypter;
+  }
+
+  attachBankStep(bankStep: BankStepPort | null) {
+    this.bankStep = bankStep;
+  }
+
+  /**
+   * The new card fields can't be drawn in this app (their native code isn't in it: a JavaScript update without a new
+   * build): before any press, the sheet ends as not available, in Vezmo's words for an app to update.
+   */
+  vaultUnavailable() {
+    if (this.snapshot.phase.name !== 'ready' || this.vaultPress) return;
+    this.set({ phase: { name: 'closed', result: { status: 'failed', error: { code: 'not_available', message: UPDATE_APP } } } });
+  }
+
+  /** The press is decided: the next one is a new payment. */
+  private vaultDecided() {
+    this.vaultPress = null;
+  }
+
+  /**
+   * Pay with the new card fields: the card encrypted on the phone, Vezmo prices and pays it, the bank's step(s) in our
+   * web view with Vezmo asked after each, at most three. A press Vezmo never answered goes first, as it was: only a
+   * decided failure frees the card just typed.
+   */
+  async payVault(entry: VaultEntry): Promise<void> {
+    const config = this.snapshot.config;
+    if (this.snapshot.phase.name !== 'ready' || !isVault(config)) return;
+    this.set({ phase: { name: 'paying' } });
+    let answer: VaultAnswer | null = null;
+    const held = this.vaultPress;
+    if (held) {
+      this.showPaying(held);
+      try {
+        answer = await this.send(held);
+        entry.wipe();
+      } catch (e) {
+        if (!(e instanceof VezmoApiError) || !freesPress(e)) {
+          entry.wipe();
+          return this.vaultRefused(e);
+        }
+        this.vaultDecided();
+      }
+    }
+    if (!answer) {
+      const press = await this.newPress(entry);
+      if (!press) return this.vaultReady({ code: 'unknown', message: NOT_COMPLETED });
+      this.vaultPress = press;
+      this.showPaying(press);
+      try {
+        answer = await this.send(press);
+      } catch (e) {
+        return this.vaultRefused(e);
+      }
+    }
+    if (!answer) return;
+    let current: VaultAnswer = answer;
+    let steps = 0;
+    while (current.state === 'requires_action') {
+      const rp = current.routedPaymentId;
+      const step = current.nextAction;
+      if (!rp || !step) break;
+      // The payment stays open at Vezmo: the next press picks it up again (the same press).
+      if (steps >= MAX_BANK_STEPS) return this.vaultReady({ code: 'declined', message: BANK_STEP_AGAIN });
+      steps++;
+      // ponytail: the vault's own 3D Secure has no native SDK and no page of ours to open yet; Vezmo never hands an app
+      // one (api#3504). Add a web page for `authenticate` if that ever changes.
+      if (step.type !== 'bank_step' || !step.url || !this.bankStep) {
+        return this.vaultReady({ code: 'unknown', message: NOT_COMPLETED });
+      }
+      const raced = await this.bankStepRace(this.bankStep, step.url, steps > 1, rp, step);
+      if ('answer' in raced) {
+        current = raced.answer;
+        continue;
+      }
+      if ('refusal' in raced) return this.vaultRefused(raced.refusal);
+      try {
+        current = await this.retryingInProgress(() => this.confirmVaultAnswer(rp));
+      } catch (e) {
+        // Not about the card (the network, our server): the payment may be taken; Vezmo finishes it either way.
+        if (!(e instanceof VezmoApiError) || !definite(e)) return this.vaultSettled();
+        return this.vaultRefused(e);
+      }
+      if (raced.outcome === 'closed' && current.state === 'requires_action') {
+        return this.vaultReady({ code: 'unknown', message: BANK_STEP_CLOSED });
+      }
+    }
+    return this.vaultFinish(current);
+  }
+
+  /** The card from the form, encrypted, as a new press. The plaintext is dropped right after, whatever happens. */
+  private async newPress(entry: VaultEntry): Promise<VaultPress | null> {
+    try {
+      if (!this.encrypter) throw new Error('no encrypter');
+      const number = await this.encrypter(entry.number);
+      const cvc = await this.encrypter(entry.cvc);
+      if (!number.startsWith('ev:') || !cvc.startsWith('ev:')) throw new Error('not encrypted');
+      return {
+        id: newRequestId(),
+        card: { number, cvc, expMonth: entry.expMonth, expYear: entry.expYear },
+        billing: entry.billing,
+        last4: entry.last4,
+        brand: entry.brand === 'other' ? null : entry.brand,
+      };
+    } catch {
+      return null;
+    } finally {
+      entry.wipe();
+    }
+  }
+
+  private showPaying(press: VaultPress) {
+    this.set({
+      paidWith: `•••• ${press.last4}`,
+      paidMethod: { type: 'card', brand: press.brand, last4: press.last4, wallet: null },
+    });
+  }
+
+  /**
+   * …/pay with this press. A 409 naming this card's payment already open (its bank step left earlier) carries on with
+   * that payment through …/confirm.
+   */
+  private async send(press: VaultPress): Promise<VaultAnswer> {
+    try {
+      return await this.retryingInProgress(
+        () =>
+          this.api.payVault(
+            this.token,
+            { card: press.card, billing: press.billing, clientRequestId: press.id },
+            this.kind === 'subscription',
+          ),
+        true,
+      );
+    } catch (e) {
+      const open = e instanceof VezmoApiError && e.reason === 'payment_in_progress' ? e.routedPaymentId : null;
+      if (!open) throw e;
+      return this.retryingInProgress(() => this.confirmVaultAnswer(open));
+    }
+  }
+
+  /**
+   * The bank's page and Vezmo, raced: while the page is open Vezmo is asked on a gentle backoff, so a bank page that
+   * never sends the buyer back still ends. Whichever decides first wins; the page closes either way.
+   */
+  private async bankStepRace(
+    port: BankStepPort,
+    url: string,
+    again: boolean,
+    rp: string,
+    step: NextAction,
+  ): Promise<{ outcome: BankStepOutcome } | { answer: VaultAnswer } | { refusal: unknown }> {
+    const stop: Stop = { stopped: false };
+    const page = port.open(url, again).then((outcome) => ({ outcome }));
+    const asked = this.askWhileOpen(rp, step, stop);
+    try {
+      type Raced = { outcome: BankStepOutcome } | { answer: VaultAnswer } | { refusal: unknown };
+      return await Promise.race<Raced>([page, asked.then((a): Raced | Promise<Raced> => a ?? page)]);
+    } finally {
+      stop.stopped = true;
+      stop.wake?.();
+      port.close();
+    }
+  }
+
+  /** Vezmo asked while the bank's page is open; null: nothing decided (the page's end decides). */
+  private async askWhileOpen(rp: string, step: NextAction, stop: Stop) {
+    let waited = 0;
+    for (let i = 0; waited < this.timing.askForMs && !stop.stopped; i++) {
+      const gap = this.timing.askGapsMs[i] ?? this.timing.askCapMs;
+      await new Promise<void>((r) => {
+        const t = setTimeout(r, gap);
+        stop.wake = () => {
+          clearTimeout(t);
+          r();
+        };
+      });
+      waited += Math.max(gap, 1);
+      if (stop.stopped) return null;
+      try {
+        const a = await this.confirmVaultAnswer(rp);
+        if (stop.stopped) return null;
+        const still = a.state === 'processing' || (a.state === 'requires_action' && sameStep(a.nextAction, step));
+        if (!still) return { answer: a };
+      } catch (e) {
+        if (stop.stopped) return null;
+        if (e instanceof VezmoApiError && definite(e)) return { refusal: e };
+        if (e instanceof VezmoApiError && !askAgain(e)) return null;
+      }
+    }
+    return null;
+  }
+
+  /** …/confirm; `already_paid` there is this checkout paid (by this payment). */
+  private async confirmVaultAnswer(rp: string): Promise<VaultAnswer> {
+    try {
+      return await this.api.confirmVault(this.token, rp, this.kind === 'subscription');
+    } catch (e) {
+      if (e instanceof VezmoApiError && e.reason === 'already_paid') return { state: 'succeeded', routedPaymentId: rp };
+      // The business moved meanwhile: this payment is still Vezmo's to finish, never a reason to pay again.
+      if (e instanceof VezmoApiError && e.reason === 'card_engine_changed') return { state: 'processing', routedPaymentId: rp };
+      throw e;
+    }
+  }
+
+  /**
+   * A call asked again a few times (a second apart) while Vezmo holds the payment for a moment. `adoptNamed` (…/pay): a
+   * 409 naming an open payment is answered by that payment instead (the caller follows it).
+   */
+  private async retryingInProgress<T>(call: () => Promise<T>, adoptNamed = false): Promise<T> {
+    for (let tries = 0; ; tries++) {
+      try {
+        return await call();
+      } catch (e) {
+        if (!(e instanceof VezmoApiError) || e.reason !== 'payment_in_progress' || (adoptNamed && e.routedPaymentId) || tries >= 4)
+          throw e;
+        await wait(this.timing.retryGapMs);
+      }
+    }
+  }
+
+  /** The payment is decided (or still being decided): the result. */
+  private async vaultFinish(answer: VaultAnswer): Promise<void> {
+    const config = this.snapshot.config;
+    if (answer.state === 'succeeded') {
+      this.vaultDecided();
+      if (this.kind === 'subscription') {
+        const sub = answer.payment ?? {};
+        const ref = sub.subscriptionRef ?? config?.subscription?.ref ?? '';
+        const status = (sub.status ?? 'active').toLowerCase();
+        return this.set({
+          phase: {
+            name: 'done',
+            result: {
+              status: 'succeeded',
+              paymentId: answer.paymentId ?? sub.paymentId ?? null,
+              transactionId: answer.transactionId ?? sub.transactionId ?? null,
+              subscription: { ref, status: status === 'trialing' ? 'trialing' : status === 'active' ? 'active' : 'incomplete' },
+            },
+          },
+        });
+      }
+      return this.set({
+        phase: {
+          name: 'done',
+          result: { status: 'succeeded', paymentId: answer.paymentId ?? config?.paymentId ?? null, transactionId: answer.transactionId ?? null },
+        },
+      });
+    }
+    if (answer.state === 'processing') {
+      this.vaultDecided();
+      return this.vaultSettled();
+    }
+    // Not decided (an answer it couldn't read): the next press asks about the same payment.
+    this.vaultReady({ code: 'unknown', message: NOT_COMPLETED });
+  }
+
+  /** Paid, money on its way, or not known yet: the session's state for a moment, else processing (the webhook says). */
+  private async vaultSettled(): Promise<void> {
+    if (this.kind === 'subscription') {
+      const ref = this.snapshot.config?.subscription?.ref ?? '';
+      return this.set({ phase: { name: 'done', result: { status: 'processing', paymentId: null, subscription: { ref, status: 'incomplete' } } } });
+    }
+    const result = await this.settledResult();
+    // A decline seen here was decided after Pay: the buyer may try again, with a new payment.
+    if (result.status === 'failed') {
+      this.vaultDecided();
+      return this.vaultReady(result.error);
+    }
+    this.set({ phase: { name: 'done', result } });
+  }
+
+  /** Vezmo refused the press (or never answered it): the sheet says why, in Vezmo's words. */
+  private async vaultRefused(e: unknown): Promise<void> {
+    if (!(e instanceof VezmoApiError)) return this.vaultReady({ code: 'unknown', message: NOT_COMPLETED });
+    if (e.reason === 'already_paid') {
+      this.vaultDecided();
+      return this.close(e);
+    }
+    if (e.reason === 'card_engine_changed') {
+      // The business's card form changed since the sheet opened: the new one, then the buyer pays again.
+      this.vaultDecided();
+      try {
+        this.apply(await this.fetchConfig(), false);
+      } catch {
+        /* the next press says so */
+      }
+      return this.vaultReady({ code: 'unknown', message: NOT_COMPLETED });
+    }
+    // Still being decided: the same press may be sent again (kept id).
+    if (e.reason === 'payment_in_progress') return this.vaultReady(e.toVezmoError());
+    if (e.code === 'expired') return this.close(e);
+    // No answer to trust: the payment may have gone through. Vezmo says; else the same press may be sent again.
+    if (outcomeUnknown(e)) {
+      const paid = await this.paidAfterNoAnswer();
+      if (paid) {
+        this.vaultDecided();
+        return this.set({ phase: { name: 'done', result: paid } });
+      }
+      return this.vaultReady(e.code === 'network' ? e.toVezmoError() : { code: 'unknown', message: NOT_COMPLETED });
+    }
+    this.vaultDecided();
+    // `card_changed` and other refusals: start Pay again.
+    this.vaultReady(e.reason === 'card_changed' ? { code: 'unknown', message: NOT_COMPLETED } : e.toVezmoError());
+  }
+
+  private vaultReady(error: VezmoError) {
+    this.set({ phase: { name: 'ready', error }, paidMethod: null });
+  }
+
   /**
    * The buyer closed the sheet. A UPI or Pix payment started here may still go through in their bank app, so Vezmo is
    * asked first. Paid: the sheet shows the receipt and stays open (null). Still waiting on the bank app: `processing`
    * (the webhook says how it ends). Otherwise `canceled`.
    */
   async closeRequested(): Promise<CheckoutResult | null> {
+    // A card press Vezmo hasn't decided may still go through: `processing` (the webhook says how it ends), never
+    // `canceled`.
+    if (this.vaultPress && this.snapshot.phase.name === 'ready') {
+      const config = this.snapshot.config;
+      return this.kind === 'subscription'
+        ? { status: 'processing', paymentId: null, subscription: { ref: config?.subscription?.ref ?? '', status: 'incomplete' } }
+        : { status: 'processing', paymentId: config?.paymentId ?? null };
+    }
     const phase = this.snapshot.phase.name;
     if (!this.qrIntentId || (phase !== 'ready' && phase !== 'waiting')) return { status: 'canceled' };
     // A second tap while Vezmo is asked waits for the first.

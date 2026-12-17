@@ -19,10 +19,14 @@ Full guide: [Vezmo docs → Mobile → React Native SDK](https://user.vezmo.com/
 ## Install
 
 ```sh
-npx expo install @vezmopay/react-native
+npx expo install @vezmopay/react-native @evervault/react-native react-native-webview
 # or, in a bare React Native app
-npm install @vezmopay/react-native && cd ios && pod install
+npm install @vezmopay/react-native @evervault/react-native react-native-webview && cd ios && pod install
 ```
+
+The two other packages are for Vezmo's new card fields: one encrypts the card on the phone, the other shows the bank's
+page for 3D Secure. Install them even if your business isn't on the new card fields yet; the sheet loads them only for
+a business that is. Rebuild the app after adding them (they have native code).
 
 In Expo, add the config plugin. It turns on Apple Pay with your Apple Merchant ID and adds the camera text used to scan
 a card:
@@ -206,6 +210,18 @@ classes, rentals, services.
   account), pay-later methods, Cash App, and UPI or Pix for buyers in India or Brazil.
 - One Pay button, 3D Secure when the bank asks for it, and a receipt: who was paid, with what, and a reference.
 - Light or dark, and their own text size (the sheet's text grows up to the first accessibility size).
+
+### Vezmo's new card fields
+
+When your business is on Vezmo's new card fields, the sheet asks for the card itself: card number, expiry date and
+security code, in the sheet's own look (your colors, corner radius and font). The card number and security code are
+encrypted on the phone before anything is sent, and the SDK never stores them. The sheet asks for the buyer's name,
+email, country or postal code only when your session doesn't have them. When the bank wants to confirm the payment
+(3D Secure), its page opens in the sheet and the buyer comes back to the result. For now these businesses take cards
+only: Apple Pay, Google Pay and the other ways to pay don't show. Nothing changes in your code. Install the two packages it needs (see [Install](#install)).
+
+Versions before 0.2.0 can't take card payments for a business on the new card fields: `prepare` returns
+`{ error: { code: 'not_available' } }`. Update to 0.2.0 before your business moves.
 
 ### Instant ACH
 

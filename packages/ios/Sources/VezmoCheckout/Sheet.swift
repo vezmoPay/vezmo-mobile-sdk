@@ -21,11 +21,14 @@ final class SystemStyle: ObservableObject {
 /// The sheet's own full-screen layer: our dimmed backdrop and the bottom card, drawn in SwiftUI, with the engine's
 /// views hosted inside. Presented over the app's screen (works on iOS 15, no detents needed).
 @MainActor
-final class SheetController: UIViewController {
+final class SheetController: UIViewController, BankStepPort {
   private let session: CheckoutSession
   private let cardFlow = CardFlowHost()
   private let element = MethodsHost()
   private let qrForm = QrFormModel()
+  private let vaultForm = VaultFormModel()
+  /// The bank's page, while one is open (the new card fields).
+  private var bankStepPage: BankStepController?
   private let system: SystemStyle
   private let props: SheetProps
   private var onClose: ((CheckoutResult) -> Void)?
@@ -67,8 +70,17 @@ final class SheetController: UIViewController {
     element.presenter = self
     session.attachElement(element)
     session.attachCardFlow(cardFlow)
+    session.attachBankStep(self)
 
-    let root = SheetView(session: session, cardFlow: cardFlow, element: element, qrForm: qrForm, system: system, props: props) { [weak self] result in
+    let root = SheetView(
+      session: session,
+      cardFlow: cardFlow,
+      element: element,
+      qrForm: qrForm,
+      vaultForm: vaultForm,
+      system: system,
+      props: props
+    ) { [weak self] result in
       self?.finish(result)
     }
     let host = UIHostingController(rootView: root)
@@ -94,11 +106,50 @@ final class SheetController: UIViewController {
     self.onClose = nil
     session.attachElement(nil)
     session.attachCardFlow(nil)
+    session.attachBankStep(nil)
     session.dispose()
     cardFlow.teardown()
     element.teardown()
     guard presentingViewController != nil else { return onClose(result) }
     dismiss(animated: true) { onClose(result) }
+  }
+
+  // MARK: BankStepPort
+
+  func openBankStep(_ url: URL, again: Bool) async -> BankStepOutcome {
+    // Something else is showing over the sheet: the page can't open now (the buyer presses Pay again).
+    guard presentedViewController == nil else { return .closed }
+    let outcome = await withCheckedContinuation { (done: CheckedContinuation<BankStepOutcome, Never>) in
+      let page = BankStepController(url: url, again: again, look: look) { done.resume(returning: $0) }
+      bankStepPage = page
+      present(page, animated: true)
+    }
+    bankStepPage = nil
+    return outcome
+  }
+
+  func closeBankStep() {
+    bankStepPage?.end(.closed)
+  }
+
+  /// The sheet's look, for the bank's page over it.
+  private var look: Look {
+    let dark: Bool
+    switch props.style {
+    case .light: dark = false
+    case .dark: dark = true
+    case .automatic:
+      let theme = session.snapshot.config?.theme
+      dark = theme == "dark" ? true : theme == "light" ? false : system.dark
+    }
+    return Look(
+      p: Palette.resolve(dark: dark, appearance: props.appearance),
+      radius: props.appearance?.cornerRadius ?? defaultRadius,
+      fontFamily: props.appearance?.fontFamily,
+      dark: dark,
+      hairline: 1 / max(traitCollection.displayScale, 1),
+      textScale: Look.textScale(ContentSizeCategory(traitCollection.preferredContentSizeCategory) ?? .large)
+    )
   }
 }
 
@@ -136,6 +187,7 @@ struct SheetView: View {
   @ObservedObject var cardFlow: CardFlowHost
   @ObservedObject var element: MethodsHost
   @ObservedObject var qrForm: QrFormModel
+  @ObservedObject var vaultForm: VaultFormModel
   @ObservedObject var system: SystemStyle
   let props: SheetProps
   let close: (CheckoutResult) -> Void
@@ -184,11 +236,12 @@ struct SheetView: View {
   private var amount: String { snap.charge.map { formatAmount($0.amountMinor, $0.currency) } ?? "" }
 
   private var inputs: EngineInputs? {
-    guard let config = snap.config, let charge = snap.charge, let methods = snap.methods else { return nil }
+    // The new card fields need none of today's card form.
+    guard let config = snap.config, !config.vault, let charge = snap.charge, let methods = snap.methods else { return nil }
     let look = self.look
     return EngineInputs(
       settings: EngineSettings(
-        publishableKey: config.publishableKey,
+        publishableKey: config.publishableKey ?? "",
         account: config.connectedAccountId,
         merchantDisplayName: merchant,
         returnURL: props.returnURL,
@@ -392,6 +445,10 @@ struct SheetView: View {
     VStack(alignment: .leading, spacing: 0) {
       if case .waiting(let method, let qr) = snap.phase {
         QrWaiting(session: session, method: method, qr: qr, amount: amount, look: look)
+      } else if config.vault {
+        // The new card fields: the card only, typed here.
+        VaultCardForm(model: vaultForm, busy: paying, error: phaseError, look: look)
+          .onAppear { vaultForm.seed(config) }
       } else {
         if let offer = config.localOffer { payIn(config, offer, look) }
         wallets(config, look)
@@ -551,7 +608,16 @@ struct SheetView: View {
   /// The pinned bottom: the main button and "Secured by", always in reach however long the content above.
   private func dock(_ look: Look) -> some View {
     VStack(spacing: 14) {
-      if !snap.phase.isWaiting {
+      if snap.config?.vault == true {
+        PrimaryButton(label: payLabel, look: look, busy: paying, lock: true) {
+          guard let entry = vaultForm.entry() else {
+            revealRequest += 1
+            return
+          }
+          Task { await session.payVault(entry) }
+        }
+        .accessibilityIdentifier("vezmo-pay")
+      } else if !snap.phase.isWaiting {
         if let qr = snap.method.qr {
           PrimaryButton(
             label: qr == .upi ? "Pay \(amount) with UPI" : "Get Pix code for \(amount)",
