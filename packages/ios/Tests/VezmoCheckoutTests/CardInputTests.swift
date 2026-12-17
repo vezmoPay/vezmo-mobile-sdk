@@ -4,8 +4,8 @@ import XCTest
 @testable import VezmoCheckout
 
 /// G10 e2e: under XCUITest's fast typing the iOS expiry field SHOWED "1230", not "12 / 30" (Android's fields had put
-/// digits out of order the same way). What a card field shows, the text field under the sheet's form: typed key by key
-/// without a run-loop turn between keys, typed slowly, and replaced in one go (paste, autofill).
+/// digits out of order the same way). What a card field shows, the text field under the sheet's form, input as UIKit
+/// feeds it: typed key by key without a run-loop turn between keys, typed slowly, pasted, and autofilled.
 @MainActor
 final class CardInputTests: XCTestCase {
   private var window: UIWindow!
@@ -41,9 +41,29 @@ final class CardInputTests: XCTestCase {
     return f
   }
 
+  /// Types `keys` as UIKit's keyboard does: the field's delegate is asked first, and the key goes in only if it agrees.
+  private func type(_ keys: String, into f: UITextField, settling: TimeInterval? = nil) {
+    for key in keys {
+      let at = f.offset(from: f.beginningOfDocument, to: f.selectedTextRange?.start ?? f.endOfDocument)
+      if f.delegate?.textField?(f, shouldChangeCharactersIn: NSRange(location: at, length: 0), replacementString: String(key)) ?? true {
+        f.insertText(String(key))
+      }
+      if let settling { settle(settling) }
+    }
+  }
+
+  /// A paste over the whole field: the delegate is asked about the replacement, as UIKit does.
+  private func paste(_ text: String, into f: UITextField) {
+    let all = NSRange(location: 0, length: (f.text ?? "").utf16.count)
+    if f.delegate?.textField?(f, shouldChangeCharactersIn: all, replacementString: text) ?? true {
+      f.text = text
+      f.sendActions(for: .editingChanged)
+    }
+  }
+
   func testTheExpiryShowsWhatTheFormMakesOfItTypedFast() throws {
     let f = try field("MM / YY")
-    for key in "1230" { f.insertText(String(key)) }
+    type("1230", into: f)
     settle()
     XCTAssertEqual(f.text, "12 / 30")
     XCTAssertEqual(model.expiry, "12 / 30")
@@ -51,17 +71,24 @@ final class CardInputTests: XCTestCase {
 
   func testTheExpiryShowsWhatTheFormMakesOfItTypedSlowly() throws {
     let f = try field("MM / YY")
-    for key in "1230" {
-      f.insertText(String(key))
-      settle(0.05)
-    }
+    type("1230", into: f, settling: 0.05)
     XCTAssertEqual(f.text, "12 / 30")
+    XCTAssertEqual(model.expiry, "12 / 30")
   }
 
-  func testTheExpiryShowsWhatTheFormMakesOfItPastedOrAutofilled() throws {
+  func testTheExpiryShowsWhatTheFormMakesOfItPasted() throws {
     let f = try field("MM / YY")
-    let all = try XCTUnwrap(f.textRange(from: f.beginningOfDocument, to: f.endOfDocument))
-    f.replace(all, withText: "1230")
+    paste("1230", into: f)
+    settle()
+    XCTAssertEqual(f.text, "12 / 30")
+    XCTAssertEqual(model.expiry, "12 / 30")
+  }
+
+  func testTheExpiryShowsWhatTheFormMakesOfItAutofilled() throws {
+    // Autofill sets the text without asking the delegate; the field still formats it.
+    let f = try field("MM / YY")
+    f.text = "1230"
+    f.sendActions(for: .editingChanged)
     settle()
     XCTAssertEqual(f.text, "12 / 30")
     XCTAssertEqual(model.expiry, "12 / 30")
@@ -69,8 +96,9 @@ final class CardInputTests: XCTestCase {
 
   func testTheNumberShowsWhatTheFormMakesOfItTypedFast() throws {
     let f = try field("1234 1234 1234 1234")
-    for key in "4242424242424242" { f.insertText(String(key)) }
+    type("4242424242424242", into: f)
     settle()
     XCTAssertEqual(f.text, "4242 4242 4242 4242")
+    XCTAssertEqual(model.number, "4242 4242 4242 4242")
   }
 }
