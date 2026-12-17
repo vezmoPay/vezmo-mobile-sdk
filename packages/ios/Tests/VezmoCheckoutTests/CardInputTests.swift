@@ -52,12 +52,22 @@ final class CardInputTests: XCTestCase {
     }
   }
 
+  /// What UIKit does after it changed the text itself: the field's editingChanged actions run. (A unit test has no app
+  /// to send them through, so they are called here: what is registered for editingChanged, on its target.)
+  private func editingChanged(_ f: UITextField) {
+    for target in f.allTargets {
+      for action in f.actions(forTarget: target, forControlEvent: .editingChanged) ?? [] {
+        _ = (target as AnyObject).perform(Selector(action), with: f)
+      }
+    }
+  }
+
   /// A paste over the whole field: the delegate is asked about the replacement, as UIKit does.
   private func paste(_ text: String, into f: UITextField) {
     let all = NSRange(location: 0, length: (f.text ?? "").utf16.count)
     if f.delegate?.textField?(f, shouldChangeCharactersIn: all, replacementString: text) ?? true {
       f.text = text
-      f.sendActions(for: .editingChanged)
+      editingChanged(f)
     }
   }
 
@@ -88,7 +98,7 @@ final class CardInputTests: XCTestCase {
     // Autofill sets the text without asking the delegate; the field still formats it.
     let f = try field("MM / YY")
     f.text = "1230"
-    f.sendActions(for: .editingChanged)
+    editingChanged(f)
     settle()
     XCTAssertEqual(f.text, "12 / 30")
     XCTAssertEqual(model.expiry, "12 / 30")
