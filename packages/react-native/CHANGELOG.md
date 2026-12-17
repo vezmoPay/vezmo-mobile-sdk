@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.2.0)
+## 0.2.0
 
 - **Vezmo's new card fields (0.2.0)**: for a business on Vezmo's new card fields, the sheet asks for the card itself
   (card number, expiry date, security code) and encrypts the number and security code on the phone before sending
