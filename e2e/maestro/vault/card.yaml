@@ -26,7 +26,7 @@ appId: com.vezmo.example # a shared subflow: it acts on whatever app the calling
       SHOWN: "12 ?/ ?30"
 - tapOn:
     id: "vezmo-card-cvc"
-- inputText: ${CARD.startsWith('37') ? '1234' : '123'}
+- inputText: "123"
 - runFlow:
     when:
       platform: Android
