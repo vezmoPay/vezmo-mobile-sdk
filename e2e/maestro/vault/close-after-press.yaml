@@ -1,0 +1,33 @@
+# Close after a press Vezmo hasn't decided (G10 review fix): Pay opens the bank's page, the buyer closes it (nothing
+# charged, the sheet says so), then closes the sheet: the app gets `processing` with the payment, never `canceled`.
+appId: com.vezmo.example # a shared subflow: it acts on whatever app the calling flow has open
+---
+- runFlow:
+    file: card.yaml
+    env:
+      CARD: "4000002760003184"
+      SHOT: close
+- runFlow:
+    file: pay.yaml
+    env:
+      SHOT: close
+- extendedWaitUntil:
+    visible: "Test bank: approve"
+    timeout: 60000
+- takeScreenshot: close-04-bank-page
+- tapOn:
+    id: "vezmo-bank-step-close"
+- extendedWaitUntil:
+    visible: ".*closed your bank.s page.*"
+    timeout: 60000
+- takeScreenshot: close-05-bank-page-closed
+- tapOn: "Close"
+- extendedWaitUntil:
+    visible:
+      id: "result"
+      text: ".*processing.*"
+    timeout: 15000
+- assertNotVisible:
+    id: "result"
+    text: ".*canceled.*"
+- takeScreenshot: close-06-back-in-app

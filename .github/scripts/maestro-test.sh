@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Runs a folder of Maestro flows on one business model, on the device the job set up.
 #
-#   maestro-test.sh <connect|mor> <output folder> <flows folder> [more `maestro test` options]
+#   maestro-test.sh <connect|mor|vault> <output folder> <flows folder> [more `maestro test` options]
 #
 # - The flows get TRACK (the example apps launch on that business); the flows tagged for the other model only
-#   (`connect-only`, `mor-only`) are left out.
+#   (`connect-only`, `mor-only`) are left out. `vault`: the business on Vezmo's new card fields (its own flows only).
 # - On an iPhone simulator (UDID set) the test driver the warm-up started is reused, and the flows get the simulator's
 #   TLS gate (.github/actions/ios-simulator).
 # - When Maestro's driver doesn't start, no flow has run: that is infrastructure, so the run starts once more. A flow
@@ -16,6 +16,7 @@ shift 2
 case "$track" in
   connect) other=mor-only ;;
   mor) other=connect-only ;;
+  vault) other=connect-only,mor-only ;;
   *) echo "Unknown business model: $track" >&2; exit 2 ;;
 esac
 

@@ -1,0 +1,14 @@
+# The receipt, then back in the app with `succeeded` (SHOT names the screenshots).
+appId: com.vezmo.example # a shared subflow: it acts on whatever app the calling flow has open
+---
+- extendedWaitUntil:
+    visible:
+      id: "vezmo-result-title"
+    timeout: 90000
+- assertVisible: "Payment successful"
+- takeScreenshot: ${SHOT}-05-receipt
+- tapOn:
+    id: "vezmo-done"
+- assertVisible:
+    id: "result"
+    text: ".*succeeded.*"

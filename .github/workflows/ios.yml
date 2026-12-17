@@ -5,8 +5,15 @@ name: iOS SDK
 # parallel): card with 3D Secure, decline, AED, subscriptions with and without a trial; cancel, bad token and Cash App
 # once; dark mode and a large text size.
 # Sessions come from dev's demo endpoint (TEST mode only), so this repo holds no key.
+# Dispatched with `vault`: only the new card fields' flows (G10), on dev's business moved to the new card stack. They need
+# dev's TEST route live, so they never run on their own.
 on:
   workflow_dispatch:
+    inputs:
+      vault:
+        description: Only the new card fields' flows (dev's moved business; its TEST route must be live)
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -42,6 +49,7 @@ env:
 jobs:
   package:
     name: Package build and unit tests
+    if: ${{ !inputs.vault }}
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -77,6 +85,7 @@ jobs:
 
   example:
     name: Example app on an iPhone simulator (${{ matrix.track }})
+    if: ${{ !inputs.vault }}
     runs-on: macos-15
     timeout-minutes: 90
     strategy:
@@ -134,4 +143,46 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ios-native-e2e-logs-${{ matrix.track }}
+          path: e2e-out
+
+  # Dispatched with `vault` only (G10): the native example pays dev's business moved to the new card fields: frictionless,
+  # a bank step approved, a decline, Close after a press.
+  vault:
+    name: New card fields on an iPhone simulator
+    if: ${{ inputs.vault }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: maxim-lobanov/setup-xcode@60606e260d2fc5762a71e64e74b2174e8ea3c8bd # v1.6.0
+        with:
+          xcode-version: latest-stable
+      - uses: ./.github/actions/ios-simulator
+      - name: Generate the Xcode project
+        working-directory: packages/ios/Example
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Build the example app for the simulator
+        working-directory: packages/ios/Example
+        run: |
+          set -o pipefail
+          xcodebuild build -project VezmoExample.xcodeproj -scheme VezmoExample -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            -clonedSourcePackagesDirPath "$SPM_DIR" -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO VEZMO_DEMO_URL="$VEZMO_DEMO_URL" VEZMO_API_BASE="$VEZMO_API_BASE" \
+            2>&1 | tee build.log | grep -E "error:|warning: .*(VezmoCheckout|VezmoExample)|\*\* BUILD"
+      # Waits (up to 25 min) for dev's TEST route: dispatch first, turn the route on once the app is built.
+      - name: Dev's moved business answers this build, and an app before 0.2.0
+        run: .github/scripts/vault-api-check.sh ios
+      - uses: ./.github/actions/dev-api
+      - name: Run the flows
+        run: |
+          xcrun simctl install "$UDID" packages/ios/Example/build/Build/Products/Debug-iphonesimulator/VezmoExample.app
+          .github/scripts/maestro-test.sh vault e2e-out/vault packages/ios/e2e/maestro/vault || { xcrun simctl io "$UDID" screenshot e2e-out/failure.png; exit 1; }
+      - name: Keep screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ios-native-e2e-vault
           path: e2e-out

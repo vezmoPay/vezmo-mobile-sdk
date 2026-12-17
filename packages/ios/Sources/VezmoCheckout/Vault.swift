@@ -159,6 +159,44 @@ final class VaultEncrypter: CardEncrypter {
   }
 }
 
+/// The dev stand-in for the card vault, mirroring the web checkout's `fakeCardEngineOn` (vezmo-user
+/// `components/gateways/cardEngine.ts`). While the dev API's fakes are open it hands out the fakes' card fields
+/// (`teamId` "team_fake"), and its fake vault takes only the shared test cards (API `fakes/test-cards.ts`), each as
+/// `ev:test:<token>`; the vault's own SDK can't encrypt for those ids. Only against a dev API host. Anywhere else, and for
+/// any other card number, it refuses, so nothing is sent. Never a card number or security code in the clear.
+struct DevStandIn: CardEncrypter {
+  static let teamId = "team_fake"
+  /// The API host the session talks to.
+  let host: String?
+
+  static func isDevHost(_ host: String?) -> Bool {
+    guard let host = host?.lowercased() else { return false }
+    return ["localhost", "127.0.0.1", "10.0.2.2"].contains(host) || host.hasSuffix(".dev.vezmo.com")
+  }
+
+  func encrypt(_ value: String, ids: CardFieldIds) async throws -> String {
+    guard ids.teamId == Self.teamId, Self.isDevHost(host) else { throw NotEncrypted() }
+    if let token = devTestCards[value] { return "ev:test:\(token)" }
+    // A security code (3 or 4 digits): the fakes take any `ev:test:` one, so its digits never leave the phone.
+    if (3...4).contains(value.count), value.allSatisfy({ ("0"..."9").contains($0) }) { return "ev:test:cvc" }
+    throw NotEncrypted()
+  }
+}
+
+/// The shared test cards (API `fakes/test-cards.ts`, as the web's stand-in): number → token. Dev only.
+private let devTestCards: [String: String] = [
+  "4242424242424242": "visa_ok", "4000000000000002": "visa_generic", "4000000000009995": "visa_funds",
+  "4000000000009987": "visa_lost", "4000000000009979": "visa_stolen", "4000000000000069": "visa_expired",
+  "4000000000000127": "visa_cvc", "4000000000000119": "visa_processing", "4100000000000019": "visa_risk",
+  "4000002760003184": "visa_3ds", "4000008400001629": "visa_3ds_then_lost", "4000000000003220": "visa_auth_required",
+  "4000000000000077": "visa_timeout", "4000000000000085": "visa_inflight", "4000000000000093": "visa_late",
+  "4000000000000150": "visa_late_while_live", "4000000000000101": "visa_5xx", "4000000000000135": "relay_proxy_error",
+  "4000000000000168": "relay_proxy_error_charged", "4000000000000143": "relay_timeout",
+  "4000000000000176": "whop_key_mismatch", "4000000000000184": "whop_non_redirect_action",
+  "4000002500003155": "whop_3ds_full_page", "4000000000003063": "sim_3ds_reject", "4000000000000192": "sim_late_fees",
+  "4000000000000200": "whop_3ds_not_enrolled", "5555555555554444": "mc_ok", "378282246310005": "amex_ok",
+]
+
 // MARK: - The bank's step
 
 enum BankStepOutcome {
@@ -387,6 +425,73 @@ private extension String {
   var nonEmpty: String? { isEmpty ? nil : self }
 }
 
+/// A card input over UIKit's text field: every change (typed, pasted, autofilled) goes through `format` here, the field
+/// shows exactly what the form holds and the cursor stays after it. SwiftUI's TextField with a formatting binding didn't:
+/// under fast input it showed "1230" for "12 / 30" (G10 e2e; CardInputTests), the same class as Android's cursor bug.
+struct CardTextField: UIViewRepresentable {
+  @Binding var text: String
+  let placeholder: String
+  let label: String
+  let id: String
+  let contentType: UITextContentType?
+  let look: Look
+  let format: (String) -> String
+
+  func makeUIView(context: Context) -> UITextField {
+    let field = UITextField()
+    field.keyboardType = .numberPad
+    field.autocorrectionType = .no
+    field.spellCheckingType = .no
+    field.delegate = context.coordinator
+    // Autofill and anything else that sets the text without asking the delegate.
+    field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+    field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    return field
+  }
+
+  func updateUIView(_ field: UITextField, context: Context) {
+    context.coordinator.parent = self
+    field.isEnabled = context.environment.isEnabled
+    if field.text != text { field.text = text }
+    let size = 16 * look.textScale
+    let font = look.fontFamily.flatMap { UIFont(name: $0, size: size) } ?? .monospacedDigitSystemFont(ofSize: size, weight: .regular)
+    field.font = font
+    field.textColor = look.p.ink
+    field.tintColor = look.p.accent
+    field.attributedPlaceholder = NSAttributedString(string: placeholder, attributes: [.foregroundColor: look.p.onDisabled, .font: font])
+    field.textContentType = contentType
+    field.accessibilityLabel = label
+    field.accessibilityIdentifier = id
+  }
+
+  func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+  final class Coordinator: NSObject, UITextFieldDelegate {
+    var parent: CardTextField
+    init(_ parent: CardTextField) { self.parent = parent }
+
+    func textField(_ field: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
+      let current = field.text ?? ""
+      guard let swiftRange = Range(range, in: current) else { return false }
+      apply(current.replacingCharacters(in: swiftRange, with: string), to: field)
+      return false
+    }
+
+    @objc func changed(_ field: UITextField) { apply(field.text ?? "", to: field) }
+
+    private func apply(_ raw: String, to field: UITextField) {
+      let formatted = parent.format(raw)
+      // Set here, not left to SwiftUI: the field shows what the form holds at once (no editingChanged follows).
+      if field.text != formatted { field.text = formatted }
+      // ponytail: the cursor goes after the text, as Android's; an edit in the middle ends there too.
+      let end = field.endOfDocument
+      field.selectedTextRange = field.textRange(from: end, to: end)
+      if parent.text != formatted { parent.text = formatted }
+    }
+  }
+}
+
 /// An email address as Vezmo takes one (so the buyer never sees the server's own check).
 func isEmail(_ s: String) -> Bool {
   s.range(of: #"^[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$"#, options: .regularExpression) != nil
@@ -425,19 +530,17 @@ struct VaultCardForm: View {
         }
         VStack(spacing: 0) {
           HStack(spacing: 10) {
-            input("Card number", "1234 1234 1234 1234", $model.number, type: .creditCardNumber, format: CardCheck.formatNumber)
-              .accessibilityIdentifier("vezmo-card-number")
+            input("Card number", "1234 1234 1234 1234", $model.number, type: .creditCardNumber, id: "vezmo-card-number",
+                  format: CardCheck.formatNumber)
             if let mark = model.brand.mark { BrandTile(mark: mark, look: look) }
           }
           .padding(.horizontal, 14)
           Rectangle().fill(look.c(p.fieldLine)).frame(height: look.hairline)
           HStack(spacing: 0) {
-            input("Expiry date", "MM / YY", $model.expiry, type: nil, format: CardCheck.formatExpiry)
-              .accessibilityIdentifier("vezmo-card-expiry")
+            input("Expiry date", "MM / YY", $model.expiry, type: nil, id: "vezmo-card-expiry", format: CardCheck.formatExpiry)
               .padding(.horizontal, 14)
             Rectangle().fill(look.c(p.fieldLine)).frame(width: look.hairline)
-            input("Security code", "CVC", $model.cvc, type: nil) { String(CardCheck.digits($0).prefix(4)) }
-              .accessibilityIdentifier("vezmo-card-cvc")
+            input("Security code", "CVC", $model.cvc, type: nil, id: "vezmo-card-cvc") { String(CardCheck.digits($0).prefix(4)) }
               .padding(.horizontal, 14)
           }
         }
@@ -469,17 +572,19 @@ struct VaultCardForm: View {
     _ placeholder: String,
     _ text: Binding<String>,
     type: UITextContentType?,
+    id: String,
     format: @escaping (String) -> String
   ) -> some View {
-    TextField("", text: Binding(get: { text.wrappedValue }, set: { text.wrappedValue = format($0) }),
-              prompt: Text(placeholder).foregroundColor(look.c(look.p.onDisabled)))
-      .font(look.font(16).monospacedDigit())
-      .foregroundColor(look.c(look.p.ink))
-      .textContentType(type)
-      .keyboardType(.numberPad)
-      .disableAutocorrection(true)
-      .frame(minHeight: 50)
-      .accessibilityLabel(label)
+    CardTextField(
+      text: text,
+      placeholder: placeholder,
+      label: label,
+      id: id,
+      contentType: type,
+      look: look,
+      format: format
+    )
+    .frame(minHeight: 50)
   }
 
   private func field(

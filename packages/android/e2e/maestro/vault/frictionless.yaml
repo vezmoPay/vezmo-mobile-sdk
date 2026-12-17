@@ -1,0 +1,5 @@
+# A test card that pays without the bank's step, on Vezmo's new card fields (TRACK=vault).
+appId: com.vezmo.example.nativeapp
+---
+- runFlow: ../common/launch.yaml
+- runFlow: ../../../../../e2e/maestro/vault/frictionless.yaml

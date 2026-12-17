@@ -122,6 +122,8 @@ internal class CheckoutSession(
     /** The new card fields: the card's encryption, and the bank's page. */
     private val encrypter: CardEncrypter = VaultEncrypter(),
     val bankStep: BankStepPort = SheetBankStep(),
+    /** The API host this session talks to: the dev stand-in for the card vault runs against a dev host only. */
+    private val apiHost: String? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val _state = MutableStateFlow(SessionSnapshot())
@@ -706,9 +708,11 @@ internal class CheckoutSession(
     /** The card from the form, encrypted, as a new press. The plaintext is dropped right after, whatever happens. */
     private suspend fun newPress(entry: VaultEntry, ids: CardFieldIds): VaultPress? =
         try {
+            // The dev API's fake card fields: the dev stand-in (refused off a dev host), never the vault's SDK.
+            val vault: CardEncrypter = if (ids.teamId == DevStandIn.TEAM_ID) DevStandIn(apiHost) else encrypter
             VaultPress(
                 UUID.randomUUID().toString(),
-                VaultCard(encrypter.encrypt(entry.number, ids), encrypter.encrypt(entry.cvc, ids), entry.expMonth, entry.expYear),
+                VaultCard(vault.encrypt(entry.number, ids), vault.encrypt(entry.cvc, ids), entry.expMonth, entry.expYear),
                 entry.billing,
                 entry.last4,
                 entry.brand.mark?.name?.lowercase(),

@@ -1,0 +1,21 @@
+# A test card the bank wants to check (4000 0027 6000 3184): /pay answers bank_step, the bank's page opens in the
+# sheet's web view, the buyer approves, Vezmo is asked (…/confirm) and the receipt shows.
+appId: com.vezmo.example # a shared subflow: it acts on whatever app the calling flow has open
+---
+- runFlow:
+    file: card.yaml
+    env:
+      CARD: "4000002760003184"
+      SHOT: bank-step
+- runFlow:
+    file: pay.yaml
+    env:
+      SHOT: bank-step
+- runFlow:
+    file: approve.yaml
+    env:
+      SHOT: bank-step
+- runFlow:
+    file: receipt.yaml
+    env:
+      SHOT: bank-step

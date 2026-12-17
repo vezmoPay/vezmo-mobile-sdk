@@ -235,7 +235,10 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
   return (
     <View style={StyleSheet.absoluteFill} accessibilityViewIsModal>
       <Animated.View style={[s.scrim, { opacity: enter }]} />
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={s.stage} pointerEvents="box-none">
+      {/* The sheet rises above the keyboard on both platforms, so the buyer sees what they type. With edge-to-edge,
+          Android no longer resizes the window for it; where an app's window still does, the padding is nothing (it
+          is only the keyboard's overlap with the sheet). */}
+      <KeyboardAvoidingView behavior="padding" style={s.stage} pointerEvents="box-none">
         <Animated.View
           style={[
             s.sheet,

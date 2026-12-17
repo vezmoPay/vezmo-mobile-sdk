@@ -1,0 +1,5 @@
+# A declined card on Vezmo's new card fields: Vezmo's words, the sheet ready for another (TRACK=vault).
+appId: com.vezmo.example
+---
+- runFlow: ../android/common/launch.yaml
+- runFlow: ../../../../../e2e/maestro/vault/decline.yaml

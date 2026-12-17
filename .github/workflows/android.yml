@@ -3,8 +3,23 @@ name: Android SDK
 # The native Android SDK (packages/android): unit tests, lint, the library and a local Maven publish; then the example
 # app pays end to end on a real Android emulator, once per business model (Connect and merchant of record, in
 # parallel). Sessions come from dev's demo endpoint (TEST mode only), so this repo holds no key.
+# Dispatched with `vault`: only the new card fields' flows (G10), on dev's business moved to the new card stack, on the
+# release build (R8). They need dev's TEST route live, so they never run on their own.
 on:
   workflow_dispatch:
+    inputs:
+      vault:
+        description: Only the new card fields' flows (dev's moved business; its TEST route must be live)
+        type: boolean
+        default: false
+      vault_sandbox_team_id:
+        description: "With vault: a sandbox vault app's team id (public), for the release build's encryption check"
+        type: string
+        default: ''
+      vault_sandbox_app_id:
+        description: "With vault: that sandbox vault app's TEST app id (public)"
+        type: string
+        default: ''
   push:
     branches: [main]
     paths:
@@ -40,6 +55,7 @@ env:
 jobs:
   library:
     name: Library (tests, lint, Maven local)
+    if: ${{ !inputs.vault }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -81,6 +97,7 @@ jobs:
 
   e2e:
     name: Example app on an emulator (${{ matrix.track }})
+    if: ${{ !inputs.vault }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -145,3 +162,49 @@ jobs:
           path: |
             packages/android/e2e/out
             packages/android/*.png
+
+  # Dispatched with `vault` only (G10): the example's release build (shrunk with R8, as apps ship it) pays dev's business
+  # moved to the new card fields: frictionless, a bank step approved, a decline, Close after a press. With the sandbox
+  # vault app's ids, the release build also encrypts one test value with the vault's own SDK (sent nowhere). Once the
+  # emulator is up, vault-api-check.sh waits (up to 25 min) for dev's TEST route: dispatch first, turn the route on then.
+  vault:
+    name: New card fields on an emulator (release, R8)
+    if: ${{ inputs.vault }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      VAULT_TEAM_ID: ${{ inputs.vault_sandbox_team_id }}
+      VAULT_APP_ID: ${{ inputs.vault_sandbox_app_id }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: zulu
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
+        with:
+          gradle-version: '8.14.3'
+          cache-provider: basic
+          cache-read-only: false
+      - name: Accept Android SDK licences
+        run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null
+      - name: Build the example app (release, R8)
+        run: gradle :example:assembleRelease
+      - uses: ./.github/actions/maestro
+      - name: Run the flows on an emulator
+        uses: ./.github/actions/android-emulator
+        with:
+          working-directory: packages/android
+          script: |
+            adb shell settings put global hide_error_dialogs 1
+            adb logcat -G 16M
+            adb install example/build/outputs/apk/release/example-release.apk
+            ../../.github/scripts/vault-api-check.sh android
+            # One line (each line is its own shell): the encryption check and the payment flows both run, whichever fails.
+            s=0; if [ -n "$VAULT_TEAM_ID" ]; then ../../.github/scripts/maestro-test.sh vault e2e/out/vault-encryption e2e/maestro/vault-encryption -e "VAULT_TEAM_ID=$VAULT_TEAM_ID" -e "VAULT_APP_ID=$VAULT_APP_ID" || { s=1; adb exec-out screencap -p > e2e/out/failure-encryption.png; }; fi; ../../.github/scripts/maestro-test.sh vault e2e/out/vault e2e/maestro/vault || { s=1; adb exec-out screencap -p > e2e/out/failure.png; }; adb logcat -d > e2e/out/logcat.txt; exit $s
+      - name: Keep screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-native-e2e-vault
+          path: packages/android/e2e/out

@@ -1,0 +1,27 @@
+# A test card that pays without the bank's step (4242…): /pay answers succeeded and the receipt shows. If dev's 3DS rule
+# asks a step of every payment, the step is approved (its screenshot shows it happened).
+appId: com.vezmo.example # a shared subflow: it acts on whatever app the calling flow has open
+---
+- runFlow:
+    file: card.yaml
+    env:
+      CARD: "4242424242424242"
+      SHOT: frictionless
+- runFlow:
+    file: pay.yaml
+    env:
+      SHOT: frictionless
+# The answer, or the bank's page first (its screenshot shows it happened).
+- extendedWaitUntil:
+    visible: "Payment successful|Test bank: approve"
+    timeout: 90000
+- runFlow:
+    when:
+      visible: "Test bank: approve"
+    file: approve.yaml
+    env:
+      SHOT: frictionless-step
+- runFlow:
+    file: receipt.yaml
+    env:
+      SHOT: frictionless

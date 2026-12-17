@@ -1,5 +1,7 @@
 package com.vezmo.checkout
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import java.util.Calendar
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
@@ -14,7 +16,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-private val IDS = CardFieldIds("team_fake", "app_fake_test")
+/** A vault app's ids (the vault's own SDK encrypts for them; here FakeEncrypter). The dev API's fake ones: FAKE_IDS. */
+private val IDS = CardFieldIds("team_sandbox", "app_sandbox_test")
+private val FAKE_IDS = CardFieldIds("team_fake", "app_fake_test")
 private val NOW: Calendar = Calendar.getInstance().apply { set(2026, Calendar.DECEMBER, 16) }
 
 private fun vaultConfig(
@@ -202,6 +206,28 @@ class VaultFormTest {
         assertEquals("10001", form.postalCode)
     }
 
+    /** Types [keys] one at a time where the cursor is, as a keyboard does, through the form's formatting. */
+    private fun typed(keys: String, format: (String) -> String): String {
+        var value = ""
+        var field = TextFieldValue("")
+        for (key in keys) {
+            val shown = cardFieldShown(field, value)
+            val at = shown.selection.end
+            field = TextFieldValue(shown.text.substring(0, at) + key + shown.text.substring(at), TextRange(at + 1))
+            value = format(field.text)
+        }
+        return cardFieldShown(field, value).text
+    }
+
+    @Test
+    fun `typed digits stay in order while the field formats them`() {
+        val form = VaultFormState(vaultConfig())
+        assertEquals("4242 4242 4242 4242", typed("4242424242424242") { form.number(it); form.number })
+        assertEquals("4000 0027 6000 3184", typed("4000002760003184") { form.number(it); form.number })
+        assertEquals("3782 822463 10005", typed("378282246310005") { form.number(it); form.number })
+        assertEquals("12 / 30", typed("1230") { form.expiry(it); form.expiry })
+    }
+
     @Test
     fun `an email is checked as Vezmo checks it`() {
         val form = VaultFormState(vaultConfig(email = null))
@@ -218,7 +244,7 @@ class VaultFormTest {
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
-private class VaultSetup(scope: TestScope, subscription: Boolean = false) {
+private class VaultSetup(scope: TestScope, subscription: Boolean = false, apiHost: String? = null) {
     val api = VaultApi()
     val encrypter = FakeEncrypter()
     val bank = FakeBankStep()
@@ -230,13 +256,19 @@ private class VaultSetup(scope: TestScope, subscription: Boolean = false) {
         subscription = subscription,
         encrypter = encrypter,
         bankStep = bank,
+        apiHost = apiHost,
     ).also { it.retryGapMs = 0 }
     val snap get() = session.state.value
 }
 
 class VaultSessionTest {
-    private fun test(subscription: Boolean = false, prepare: VaultSetup.() -> Unit = {}, block: suspend TestScope.(VaultSetup) -> Unit) = runTest {
-        val t = VaultSetup(this, subscription).apply(prepare)
+    private fun test(
+        subscription: Boolean = false,
+        apiHost: String? = null,
+        prepare: VaultSetup.() -> Unit = {},
+        block: suspend TestScope.(VaultSetup) -> Unit,
+    ) = runTest {
+        val t = VaultSetup(this, subscription, apiHost).apply(prepare)
         t.session.load()
         try {
             block(t)
@@ -486,6 +518,54 @@ class VaultSessionTest {
             SessionPhase.Done(CheckoutResult.Succeeded(null, null, SubscriptionResult("SUB-1", SubscriptionResult.Status.Trialing))),
             t.snap.phase,
         )
+    }
+
+    // The dev stand-in for the card vault (the web's fakeCardEngineOn): the dev API's fake card fields, on a dev host only.
+    private val devFields: VaultSetup.() -> Unit = { api.config = api.config.copy(cardFields = FAKE_IDS) }
+
+    @Test
+    fun `the dev stand-in sends a shared test card as its token on a dev host`() = test(apiHost = "api.dev.vezmo.com", prepare = devFields) { t ->
+        t.session.payVault(entry())
+        assertEquals(VaultCard("ev:test:visa_ok", "ev:test:cvc", 12, 2030), t.api.pays.single().card)
+        assertEquals(0, t.encrypter.calls)
+        assertEquals(SessionPhase.Done(CheckoutResult.Succeeded("pay_1", "VT1")), t.snap.phase)
+    }
+
+    @Test
+    fun `the dev stand-in refuses any other card and sends nothing`() = test(apiHost = "api.dev.vezmo.com", prepare = devFields) { t ->
+        t.session.payVault(entry("4111111111111111"))
+        assertTrue(t.api.pays.isEmpty())
+        assertEquals(0, t.encrypter.calls)
+        assertEquals(SessionPhase.Ready(VezmoError(VezmoError.Code.Unknown, DEFAULT_ERROR)), t.snap.phase)
+    }
+
+    @Test
+    fun `the dev fields off a dev host are refused and nothing is sent`() {
+        for (host in listOf("api.vezmo.com", "dev.vezmo.com.example.com", null)) {
+            test(apiHost = host, prepare = devFields) { t ->
+                t.session.payVault(entry())
+                assertTrue("$host", t.api.pays.isEmpty())
+                assertEquals(0, t.encrypter.calls)
+                assertEquals(SessionPhase.Ready(VezmoError(VezmoError.Code.Unknown, DEFAULT_ERROR)), t.snap.phase)
+            }
+        }
+    }
+
+    @Test
+    fun `a real vault app is encrypted by the vault's SDK even on a dev host`() = test(apiHost = "api.dev.vezmo.com") { t ->
+        t.session.payVault(entry())
+        assertEquals(2, t.encrypter.calls)
+        assertTrue(t.api.pays.single().card.number.startsWith("ev:"))
+    }
+
+    @Test
+    fun `dev hosts are Vezmo's dev ones and the machine's own`() {
+        for (host in listOf("api.dev.vezmo.com", "API.DEV.VEZMO.COM", "localhost", "127.0.0.1", "10.0.2.2")) assertTrue(host, DevStandIn.isDevHost(host))
+        for (host in listOf("api.vezmo.com", "dev.vezmo.com", "api.dev.vezmo.com.example.com", "devvezmo.com", "", null)) {
+            assertFalse("$host", DevStandIn.isDevHost(host))
+        }
+        assertEquals("api.dev.vezmo.com", DevStandIn.hostOf("https://api.dev.vezmo.com/api/v1"))
+        assertEquals("10.0.2.2", DevStandIn.hostOf("http://10.0.2.2:3000/api/v1"))
     }
 
     @Test

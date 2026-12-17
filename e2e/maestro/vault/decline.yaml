@@ -1,0 +1,28 @@
+# A declined test card (4000 0000 0000 0002): the sheet says so in Vezmo's words and stays ready for another card.
+appId: com.vezmo.example # a shared subflow: it acts on whatever app the calling flow has open
+---
+- runFlow:
+    file: card.yaml
+    env:
+      CARD: "4000000000000002"
+      SHOT: decline
+- runFlow:
+    file: pay.yaml
+    env:
+      SHOT: decline
+# The answer, or the bank's page first (its screenshot shows it happened).
+- extendedWaitUntil:
+    visible: "(?i).*declined.*|Test bank: approve"
+    timeout: 90000
+- runFlow:
+    when:
+      visible: "Test bank: approve"
+    file: approve.yaml
+    env:
+      SHOT: decline-step
+- extendedWaitUntil:
+    visible: "(?i).*declined.*"
+    timeout: 60000
+- takeScreenshot: decline-05-message
+- assertVisible:
+    id: "vezmo-pay"

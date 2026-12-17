@@ -118,6 +118,8 @@ final class CheckoutSession: ObservableObject {
   /// The new card fields: the bank's page, and the card's encryption.
   private weak var bankStep: BankStepPort?
   private let encrypter: CardEncrypter
+  /// The API host this session talks to: the dev stand-in for the card vault runs against a dev host only.
+  private let apiHost: String?
   /// The press of Pay on the new card fields that Vezmo hasn't decided yet (see `VaultPress`).
   private var vaultPress: VaultPress?
   /// How long the sheet waits between asks while a bank's page is open, and for a payment still being decided.
@@ -141,11 +143,12 @@ final class CheckoutSession: ObservableObject {
   private var closing = false
 
   init(api: CheckoutAPI, token: String, returnURL: String?, kind: CheckoutKind = .payment,
-       encrypter: CardEncrypter? = nil) {
+       encrypter: CardEncrypter? = nil, apiHost: String? = nil) {
     self.api = api
     self.token = token
     self.returnURL = returnURL
     self.kind = kind
+    self.apiHost = apiHost
     // Made here, on the main actor (a default argument is evaluated outside it).
     self.encrypter = encrypter ?? VaultEncrypter()
   }
@@ -716,6 +719,8 @@ final class CheckoutSession: ObservableObject {
   private func newPress(_ entry: VaultEntry, _ ids: CardFieldIds) async -> VaultPress? {
     defer { entry.wipe() }
     do {
+      // The dev API's fake card fields: the dev stand-in (refused off a dev host), never the vault's SDK.
+      let encrypter: CardEncrypter = ids.teamId == DevStandIn.teamId ? DevStandIn(host: apiHost) : self.encrypter
       let number = try await encrypter.encrypt(entry.number, ids: ids)
       let cvc = try await encrypter.encrypt(entry.cvc, ids: ids)
       return VaultPress(

@@ -2,9 +2,15 @@ name: React Native SDK e2e
 
 # Pays on the dev sandbox from the example app, on an Android emulator and an iPhone simulator, once per business model
 # (Connect and merchant of record, in parallel). Sessions come from dev's demo endpoint (TEST mode only), so this repo
-# holds no key.
+# holds no key. Dispatched with `vault`: only the new card fields' flows (G10) on an Android emulator, on dev's business
+# moved to the new card stack. They need dev's TEST route live, so they never run on their own.
 on:
   workflow_dispatch:
+    inputs:
+      vault:
+        description: Only the new card fields' flows (dev's moved business; its TEST route must be live)
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -29,6 +35,7 @@ env:
 jobs:
   android:
     name: Android emulator (${{ matrix.track }})
+    if: ${{ !inputs.vault }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -88,6 +95,7 @@ jobs:
 
   ios:
     name: iOS simulator (${{ matrix.track }})
+    if: ${{ !inputs.vault }}
     runs-on: macos-15
     timeout-minutes: 90
     strategy:
@@ -134,3 +142,53 @@ jobs:
         with:
           name: ios-e2e-${{ matrix.track }}
           path: packages/react-native/e2e/out-ios
+
+  # Dispatched with `vault` only (G10): the example's release app pays dev's business moved to the new card fields on an
+  # Android emulator: frictionless, a bank step approved, a decline, Close after a press. Once the emulator is up,
+  # vault-api-check.sh waits (up to 25 min) for dev's TEST route: dispatch first, turn the route on then.
+  vault:
+    name: New card fields on an Android emulator
+    if: ${{ inputs.vault }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: ./.github/actions/setup
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: zulu
+          java-version: '17'
+      - name: Accept Android SDK licences
+        run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null
+      - name: Prebuild the example app
+        run: yarn example expo prebuild --platform android --no-install
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.gradle/wrapper
+            ~/.gradle/caches
+          key: ${{ runner.os }}-gradle-e2e-${{ hashFiles('packages/react-native/android/build.gradle', 'packages/react-native/yarn.lock') }}
+          restore-keys: ${{ runner.os }}-gradle-
+      - name: Build the release app (JS bundled in)
+        working-directory: packages/react-native/example/android
+        env:
+          JAVA_OPTS: '-XX:MaxHeapSize=6g'
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 -Dorg.gradle.jvmargs=-Xmx4g
+      - uses: ./.github/actions/maestro
+      - name: Run the flows on an emulator
+        uses: ./.github/actions/android-emulator
+        with:
+          working-directory: packages/react-native
+          script: |
+            adb shell settings put global hide_error_dialogs 1
+            adb logcat -G 16M
+            adb install example/android/app/build/outputs/apk/release/app-release.apk
+            ../../.github/scripts/vault-api-check.sh react-native
+            ../../.github/scripts/maestro-test.sh vault e2e/out/vault e2e/maestro/vault-android || (adb exec-out screencap -p > e2e/out/failure.png; adb logcat -d > e2e/out/logcat.txt; exit 1)
+            adb logcat -d > e2e/out/logcat.txt
+      - name: Keep screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: react-native-android-e2e-vault
+          path: packages/react-native/e2e/out

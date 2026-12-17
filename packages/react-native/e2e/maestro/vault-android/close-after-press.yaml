@@ -1,0 +1,5 @@
+# Closing after a press Vezmo hasn't decided: `processing`, never `canceled` (TRACK=vault).
+appId: com.vezmo.example
+---
+- runFlow: ../android/common/launch.yaml
+- runFlow: ../../../../../e2e/maestro/vault/close-after-press.yaml

@@ -64,6 +64,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.evervault.sdk.Evervault
 import com.vezmo.checkout.CheckoutResult
 import com.vezmo.checkout.SubscriptionResult
 import com.vezmo.checkout.VezmoCheckout
@@ -87,6 +88,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         offerCurrency = intent.getStringExtra("offerCurrency")?.ifBlank { null }
         launchTrack = intent.getStringExtra("track")?.ifBlank { null }?.lowercase()
+        vaultCheck = intent.getStringExtra("vaultTeamId")?.ifBlank { null }?.let { team ->
+            intent.getStringExtra("vaultAppId")?.ifBlank { null }?.let { team to it }
+        }
         enableEdgeToEdge()
         setContent { Shop() }
     }
@@ -217,6 +221,32 @@ private fun Shop() {
                     .clickable(enabled = ready, onClick = pay),
                 contentAlignment = Alignment.Center,
             ) { BasicText("Buy now", style = style(16f, Color.White, FontWeight.SemiBold)) }
+        }
+
+        // The release build's check that the card vault's encryption survives R8 (G10): launched with a sandbox vault
+        // app's public ids, one test value is encrypted for it, shown as ok when it comes back as a vault ciphertext, and
+        // sent nowhere.
+        vaultCheck?.let { (team, app) ->
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .border(1.dp, LINE, CircleShape)
+                    .testTag("check-encryption")
+                    .clickable {
+                        scope.launch {
+                            status = "Checking card encryption…"
+                            status = runCatching { Evervault(team, app).encrypt("4242424242424242") as? String }
+                                .fold(
+                                    { if (it != null && it.startsWith("ev:") && "4242424242424242" !in it) "Encryption check: ok" else "Encryption check: failed (not a ciphertext)" },
+                                    { "Encryption check: failed (${it::class.java.simpleName})" },
+                                )
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) { BasicText("Check card encryption", style = style(14f, weight = FontWeight.SemiBold)) }
         }
 
         if (status.isNotEmpty()) {
@@ -393,9 +423,18 @@ private var offerCurrency: String? = null
  */
 private var launchTrack: String? = null
 
-/** A demo endpoint's address on a business (`mor` or not), with the offer currency the run asked for. */
+/**
+ * The end-to-end runs launch the release build with `vaultTeamId` and `vaultAppId` (a sandbox vault app's public ids)
+ * to check the card vault's encryption under R8.
+ */
+private var vaultCheck: Pair<String, String>? = null
+
+/**
+ * A demo endpoint's address on a business (`mor`, `vault`: the one on Vezmo's new card fields, or the default), with the
+ * offer currency the run asked for.
+ */
 private fun demoUrl(url: String, track: String?): String {
-    val query = listOfNotNull("track=mor".takeIf { track == "mor" }, offerCurrency?.let { "offerCurrency=$it" })
+    val query = listOfNotNull("track=$track".takeIf { track == "mor" || track == "vault" }, offerCurrency?.let { "offerCurrency=$it" })
     return if (query.isEmpty()) url else url + (if ('?' in url) "&" else "?") + query.joinToString("&")
 }
 
