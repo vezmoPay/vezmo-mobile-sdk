@@ -28,5 +28,7 @@ appId: com.vezmo.example # a shared subflow: it acts on whatever app the calling
 - inputText: "123"
 - runFlow:
     file: keyboard-away.yaml
-- assertVisible: ".*${CARD.slice(-4)}.*"
+# Exactly what was typed, in order (the field formats as it goes): never a digit out of place.
+- assertVisible: ".*${CARD.slice(0, 4)} ?${CARD.slice(4, 8)} ?${CARD.slice(8, 12)} ?${CARD.slice(12)}.*"
+- assertVisible: "12 ?/ ?30"
 - takeScreenshot: ${SHOT}-02-card-filled

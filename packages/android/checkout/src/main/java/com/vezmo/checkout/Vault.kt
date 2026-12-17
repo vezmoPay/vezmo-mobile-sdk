@@ -47,10 +47,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -573,9 +575,16 @@ private fun inputStyle() = LocalLook.current.let { TextStyle(color = it.p.ink, f
 @Composable
 private fun CardInput(label: String, placeholder: String, value: String, onChange: (String) -> Unit, enabled: Boolean, modifier: Modifier, tag: String) {
     val p = LocalLook.current.p
+    // The field formats as it is typed (the spaces, " / "): when that changes the text, the cursor goes after it, where
+    // the next digit is typed (left where it was, the next digit landed before the space: "4242 2424…", G10 e2e).
+    // ponytail: an edit in the middle that reformats puts the cursor at the end; map it through the digits if that matters.
+    var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     BasicTextField(
-        value = value,
-        onValueChange = onChange,
+        value = if (field.text == value) field else TextFieldValue(value, TextRange(value.length)),
+        onValueChange = {
+            field = it
+            onChange(it.text)
+        },
         enabled = enabled,
         singleLine = true,
         textStyle = inputStyle(),
