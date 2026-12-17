@@ -144,17 +144,15 @@ jobs:
           path: packages/react-native/e2e/out-ios
 
   # Dispatched with `vault` only (G10): the example's release app pays dev's business moved to the new card fields on an
-  # Android emulator: frictionless, a bank step approved, a decline, Close after a press.
+  # Android emulator: frictionless, a bank step approved, a decline, Close after a press. Once the emulator is up,
+  # vault-api-check.sh waits (up to 25 min) for dev's TEST route: dispatch first, turn the route on then.
   vault:
     name: New card fields on an Android emulator
     if: ${{ inputs.vault }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-      - name: Dev's moved business answers this build, and an app before 0.2.0
-        working-directory: .
-        run: .github/scripts/vault-api-check.sh react-native
       - uses: ./.github/actions/setup
       - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
         with:
@@ -185,6 +183,7 @@ jobs:
             adb shell settings put global hide_error_dialogs 1
             adb logcat -G 16M
             adb install example/android/app/build/outputs/apk/release/app-release.apk
+            ../../.github/scripts/vault-api-check.sh react-native
             ../../.github/scripts/maestro-test.sh vault e2e/out/vault e2e/maestro/vault-android || (adb exec-out screencap -p > e2e/out/failure.png; adb logcat -d > e2e/out/logcat.txt; exit 1)
             adb logcat -d > e2e/out/logcat.txt
       - name: Keep screenshots

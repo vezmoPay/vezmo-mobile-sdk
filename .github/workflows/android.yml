@@ -165,20 +165,18 @@ jobs:
 
   # Dispatched with `vault` only (G10): the example's release build (shrunk with R8, as apps ship it) pays dev's business
   # moved to the new card fields: frictionless, a bank step approved, a decline, Close after a press. With the sandbox
-  # vault app's ids, the release build also encrypts one test value with the vault's own SDK (sent nowhere).
+  # vault app's ids, the release build also encrypts one test value with the vault's own SDK (sent nowhere). Once the
+  # emulator is up, vault-api-check.sh waits (up to 25 min) for dev's TEST route: dispatch first, turn the route on then.
   vault:
     name: New card fields on an emulator (release, R8)
     if: ${{ inputs.vault }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       VAULT_TEAM_ID: ${{ inputs.vault_sandbox_team_id }}
       VAULT_APP_ID: ${{ inputs.vault_sandbox_app_id }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-      - name: Dev's moved business answers this build, and an app before 0.2.0
-        working-directory: .
-        run: .github/scripts/vault-api-check.sh android
       - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
         with:
           distribution: zulu
@@ -201,6 +199,7 @@ jobs:
             adb shell settings put global hide_error_dialogs 1
             adb logcat -G 16M
             adb install example/build/outputs/apk/release/example-release.apk
+            ../../.github/scripts/vault-api-check.sh android
             ../../.github/scripts/maestro-test.sh vault e2e/out/vault e2e/maestro/vault || (adb exec-out screencap -p > e2e/out/failure.png; adb logcat -d > e2e/out/logcat.txt; exit 1)
             [ -z "$VAULT_TEAM_ID" ] || ../../.github/scripts/maestro-test.sh vault e2e/out/vault-encryption e2e/maestro/vault-encryption -e "VAULT_TEAM_ID=$VAULT_TEAM_ID" -e "VAULT_APP_ID=$VAULT_APP_ID" || (adb exec-out screencap -p > e2e/out/failure-encryption.png; adb logcat -d > e2e/out/logcat.txt; exit 1)
             adb logcat -d > e2e/out/logcat.txt
