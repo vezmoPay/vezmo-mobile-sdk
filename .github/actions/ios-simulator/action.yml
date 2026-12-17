@@ -3,16 +3,33 @@ description: >
   Boots an iPhone simulator for the end-to-end flows and readies it: stops its push daemon, starts the TLS gate the flows
   check before a session and before Pay, installs Maestro, and warms the test driver, the system's certificate checks
   and the browser. Sets UDID and SIM_TLS_GATE for the steps after it.
+inputs:
+  device:
+    description: >
+      The iPhone to boot: an iPhone 16 by default (else the newest available). Any other name, e.g. "iPhone SE (3rd
+      generation)" for a small screen, is made on the newest iOS runtime when the runner hasn't one.
+    required: false
+    default: iPhone 16
 runs:
   using: composite
   steps:
     - name: Boot an iPhone simulator
       shell: bash
+      env:
+        DEVICE: ${{ inputs.device }}
       run: |
         UDID=$(xcrun simctl list devices available -j | python3 -c '
-        import json, sys
+        import json, os, subprocess, sys
+        want = os.environ["DEVICE"]
         phones = [d for ds in json.load(sys.stdin)["devices"].values() for d in ds if d["name"].startswith("iPhone")]
-        pick = next((d for d in phones if d["name"] == "iPhone 16"), phones[-1])
+        pick = next((d for d in phones if d["name"] == want), None)
+        if pick is None and want != "iPhone 16":
+            simctl = lambda *a: json.loads(subprocess.check_output(["xcrun", "simctl", "list", *a, "-j"]))
+            kind = next(t for t in simctl("devicetypes")["devicetypes"] if t["name"] == want)
+            ios = [r for r in simctl("runtimes")["runtimes"] if r.get("isAvailable") and r["name"].startswith("iOS")]
+            udid = subprocess.check_output(["xcrun", "simctl", "create", want, kind["identifier"], ios[-1]["identifier"]]).decode().strip()
+            print(udid); print(want, "(made on", ios[-1]["name"] + ")", file=sys.stderr); sys.exit()
+        pick = pick or phones[-1]
         print(pick["udid"]); print(pick["name"], file=sys.stderr)')
         echo "UDID=$UDID" >> "$GITHUB_ENV"
         xcrun simctl boot "$UDID"

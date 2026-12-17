@@ -11,6 +11,10 @@ on:
         description: Only the new card fields' flows (dev's moved business; its TEST route must be live)
         type: boolean
         default: false
+      small_screen:
+        description: "With vault: a small screen (Nexus 4, 384 × 640 dp) instead of today's device"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -179,6 +183,7 @@ jobs:
         uses: ./.github/actions/android-emulator
         with:
           working-directory: packages/react-native
+          profile: ${{ inputs.small_screen && 'Nexus 4' || 'pixel_7' }}
           script: |
             adb shell settings put global hide_error_dialogs 1
             adb logcat -G 16M
@@ -190,5 +195,5 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: react-native-android-e2e-vault
+          name: react-native-android-e2e-vault${{ inputs.small_screen && '-small-screen' || '' }}
           path: packages/react-native/e2e/out

@@ -12,20 +12,40 @@ appId: com.vezmo.example # a shared subflow: it acts on whatever app the calling
 - waitForAnimationToEnd:
     timeout: 5000
 - takeScreenshot: ${SHOT}-01-card-fields
-# Each field in turn; the keyboard is put away after each (it can cover the next field), never typed again.
+# Each field in turn. Right after it is typed, with its keyboard still up: the field (showing what was typed) and Pay are
+# on screen, above the keyboard (G10 small-screen check; the screenshots show it). Then the keyboard is put away (it can
+# cover the next field), never typed again.
 - tapOn:
     id: "vezmo-card-number"
 - inputText: ${CARD}
+- assertVisible:
+    id: "vezmo-card-number"
+    text: ".*${CARD.slice(0, 4)} ?${CARD.slice(4, 8)} ?${CARD.slice(8, 12)} ?${CARD.slice(12)}.*"
+- assertVisible:
+    id: "vezmo-pay"
+- takeScreenshot: ${SHOT}-02a-number-typed
 - runFlow:
     file: keyboard-away.yaml
 - tapOn:
     id: "vezmo-card-expiry"
 - inputText: "1230"
+- assertVisible:
+    id: "vezmo-card-expiry"
+    text: "12 ?/ ?30"
+- assertVisible:
+    id: "vezmo-pay"
+- takeScreenshot: ${SHOT}-02b-expiry-typed
 - runFlow:
     file: keyboard-away.yaml
 - tapOn:
     id: "vezmo-card-cvc"
 - inputText: "123"
+- assertVisible:
+    id: "vezmo-card-cvc"
+    text: "123"
+- assertVisible:
+    id: "vezmo-pay"
+- takeScreenshot: ${SHOT}-02c-cvc-typed
 - runFlow:
     file: keyboard-away.yaml
 # Exactly what was typed, in order (the field formats as it goes): never a digit out of place.

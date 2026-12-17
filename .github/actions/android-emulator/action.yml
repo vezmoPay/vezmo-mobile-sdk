@@ -10,6 +10,10 @@ inputs:
   script:
     description: The commands to run on the emulator, one per line
     required: true
+  profile:
+    description: The emulated device (avdmanager's id); a Pixel 7 by default, "Nexus 4" for a small screen (384 × 640 dp)
+    required: false
+    default: pixel_7
 runs:
   using: composite
   steps:
@@ -38,7 +42,7 @@ runs:
         arch: x86_64
         target: google_apis
         # A real phone's size and density (1080x2400, 420 dpi), so screenshots show what buyers see.
-        profile: pixel_7
+        profile: ${{ inputs.profile }}
         ram-size: 4096M
         working-directory: ${{ inputs.working-directory }}
         # First let Google Play services restart itself after its first sync (see the script).

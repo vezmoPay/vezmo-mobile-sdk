@@ -14,6 +14,10 @@ on:
         description: Only the new card fields' flows (dev's moved business; its TEST route must be live)
         type: boolean
         default: false
+      small_screen:
+        description: "With vault: a small screen (an iPhone SE (3rd generation)) instead of today's device"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -158,6 +162,8 @@ jobs:
         with:
           xcode-version: latest-stable
       - uses: ./.github/actions/ios-simulator
+        with:
+          device: ${{ inputs.small_screen && 'iPhone SE (3rd generation)' || 'iPhone 16' }}
       - name: Generate the Xcode project
         working-directory: packages/ios/Example
         run: |
@@ -184,5 +190,5 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ios-native-e2e-vault
+          name: ios-native-e2e-vault${{ inputs.small_screen && '-small-screen' || '' }}
           path: e2e-out
