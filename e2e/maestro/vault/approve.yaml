@@ -2,10 +2,10 @@
 # SHOT names the screenshots.
 appId: com.vezmo.example # a shared subflow: it acts on whatever app the calling flow has open
 ---
+# The page shows inside the sheet's own bank step (our bar above it; the web view's own id isn't exposed on Android).
 - extendedWaitUntil:
     visible: "Test bank: approve"
     timeout: 60000
-- assertVisible:
-    id: "vezmo-bank-step"
+- assertVisible: "Confirm with your bank"
 - takeScreenshot: ${SHOT}-04-bank-page
 - tapOn: "Test bank: approve"
